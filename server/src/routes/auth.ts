@@ -13,6 +13,30 @@ const registerSchema = z.object({
   password: z.string().min(6, "Password must be at least 6 characters"),
 });
 
+const SUPPORTED_PREFERENCE_LANGS = [
+  "en-IN",
+  "hi-IN",
+  "kn-IN",
+  "ta-IN",
+  "te-IN",
+  "bn-IN",
+  "mr-IN",
+  "gu-IN",
+  "ml-IN",
+  "pa-IN",
+  "od-IN",
+  "as-IN",
+] as const;
+
+const preferencesSchema = z
+  .object({
+    strictnessLevel: z.number().int().min(1).max(5).optional(),
+    defaultLang: z.enum(SUPPORTED_PREFERENCE_LANGS).optional(),
+  })
+  .refine((data) => Object.keys(data).length > 0, {
+    message: "Provide strictnessLevel or defaultLang",
+  });
+
 const loginSchema = z.object({
   email: z.string().trim().toLowerCase().pipe(z.email("Valid email is required")),
   password: z.string().min(1, "Password is required"),
@@ -128,4 +152,47 @@ authRouter.get("/me", requireAuth, async (req: Request, res: Response): Promise<
     res.status(500).json({ error: "Internal server error" });
   }
 });
+
+authRouter.patch(
+  "/preferences",
+  requireAuth,
+  async (req: Request, res: Response): Promise<void> => {
+    const parsed = preferencesSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        error: "Validation failed",
+        details: parsed.error.issues.map((issue) => ({
+          field: issue.path.join("."),
+          message: issue.message,
+        })),
+      });
+      return;
+    }
+
+    try {
+      const update: { strictnessLevel?: number; defaultLang?: string } = {};
+      if (parsed.data.strictnessLevel !== undefined) {
+        update.strictnessLevel = parsed.data.strictnessLevel;
+      }
+      if (parsed.data.defaultLang !== undefined) {
+        update.defaultLang = parsed.data.defaultLang;
+      }
+
+      const user = await User.findByIdAndUpdate(
+        req.userId,
+        { $set: update },
+        { new: true }
+      );
+      if (!user) {
+        res.status(404).json({ error: "User not found" });
+        return;
+      }
+
+      res.status(200).json({ user: toPublicUser(user) });
+    } catch (err) {
+      console.error("Update preferences error:", err);
+      res.status(500).json({ error: "Internal server error" });
+    }
+  }
+);
 

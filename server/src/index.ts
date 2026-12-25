@@ -5,6 +5,7 @@ import cors from "cors";
 import mongoose from "mongoose";
 import { authRouter } from "./routes/auth";
 import { voiceRouter } from "./routes/voice";
+import { goalsRouter, sessionsRouter } from "./routes/goals";
 import { createLiveSttWebSocketServer } from "./ws/liveStt";
 import { createDebateWebSocketServer } from "./ws/debate";
 
@@ -33,6 +34,8 @@ app.get("/api/health", (_req: Request, res: Response) => {
 
 app.use("/api/auth", authRouter);
 app.use("/api/voice", voiceRouter);
+app.use("/api/goals", goalsRouter);
+app.use("/api/sessions", sessionsRouter);
 
 app.use((_req: Request, res: Response) => {
   res.status(404).json({ error: "Route not found" });
