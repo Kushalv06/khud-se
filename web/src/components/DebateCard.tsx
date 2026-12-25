@@ -26,9 +26,20 @@ interface ChatEntry {
 type ServerDebateEvent =
   | { type: "vad"; state: "start" | "end" }
   | { type: "user_partial"; text: string; languageCode?: string }
-  | { type: "user_final"; text: string; languageCode?: string }
+  | {
+      type: "user_final";
+      text: string;
+      languageCode?: string;
+      confidence?: number;
+      timestamp?: number;
+    }
   | { type: "ai_text_delta"; turnId: number; text: string }
-  | { type: "ai_text_done"; turnId: number; languageCode: string }
+  | {
+      type: "ai_text_done";
+      turnId: number;
+      languageCode: string;
+      timestamp?: number;
+    }
   | {
       type: "ai_audio";
       turnId: number;
@@ -56,8 +67,8 @@ export function DebateCard({
   hasClonedVoice,
   defaultLang,
 }: DebateCardProps) {
-  const [item, setItem] = useState("Swiggy Late-Night Biryani");
-  const [price, setPrice] = useState("480");
+  const [item, setItem] = useState("");
+  const [price, setPrice] = useState("");
   const [startLang, setStartLang] = useState(defaultLang ?? "en-IN");
   const [voiceMode, setVoiceMode] = useState<VoiceMode>(
     hasClonedVoice ? "clone" : "bulbul"
@@ -87,7 +98,14 @@ export function DebateCard({
   const callStartedRef = useRef(false);
   const blockedThroughTurnIdRef = useRef(0);
   const highestAiTurnIdRef = useRef(0);
+  const userPickedVoiceRef = useRef(false);
   const transcriptEndRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (hasClonedVoice && !userPickedVoiceRef.current && callStatus === "idle") {
+      setVoiceMode("clone");
+    }
+  }, [hasClonedVoice, callStatus]);
 
   useEffect(() => {
     transcriptEndRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -218,6 +236,12 @@ export function DebateCard({
     playbackCtxRef.current = playbackCtx;
     playerRef.current = new PcmPlayer(playbackCtx, (playing) => {
       setIsAiPlaying(playing);
+      const activeWs = wsRef.current;
+      if (activeWs && activeWs.readyState === WebSocket.OPEN) {
+        activeWs.send(
+          JSON.stringify({ type: "playback_state", isPlaying: playing })
+        );
+      }
     });
     downsamplerRef.current = new Pcm16Downsampler(captureCtx.sampleRate);
 
@@ -501,19 +525,19 @@ export function DebateCard({
         Full-duplex call: <span className="font-mono text-slate-200">saaras:v4</span>{" "}
         codemix STT into{" "}
         <span className="font-mono text-slate-200">sarvam-105b-conversations</span>{" "}
-        and gapless 22050 Hz streaming TTS with barge-in and mid-call language
-        switching.
+        and gapless 22050 Hz streaming TTS with synced barge-in and mid-call
+        language switching. Use headphones for the cleanest barge-in.
       </p>
 
       <div className="grid gap-3 sm:grid-cols-2">
         <label className="block space-y-1 text-sm">
-          <span className="text-slate-300">Mock Item Name</span>
+          <span className="text-slate-300">Item You Are About To Buy</span>
           <input
             type="text"
             disabled={isActive}
             value={item}
             onChange={(e) => setItem(e.target.value)}
-            placeholder="Swiggy Late-Night Biryani"
+            placeholder="e.g. Swiggy Biryani, Ajio Sneakers"
             className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-white outline-none focus:border-indigo-500 disabled:opacity-60"
           />
         </label>
@@ -526,6 +550,7 @@ export function DebateCard({
             disabled={isActive}
             value={price}
             onChange={(e) => setPrice(e.target.value)}
+            placeholder="480"
             className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-white outline-none focus:border-indigo-500 disabled:opacity-60"
           />
         </label>
@@ -555,7 +580,10 @@ export function DebateCard({
             <button
               type="button"
               disabled={isActive}
-              onClick={() => setVoiceMode("clone")}
+              onClick={() => {
+                userPickedVoiceRef.current = true;
+                setVoiceMode("clone");
+              }}
               className={`rounded-md px-2 py-2 transition-opacity duration-200 disabled:opacity-60 ${
                 voiceMode === "clone"
                   ? "bg-indigo-600 text-white"
@@ -567,7 +595,10 @@ export function DebateCard({
             <button
               type="button"
               disabled={isActive}
-              onClick={() => setVoiceMode("bulbul")}
+              onClick={() => {
+                userPickedVoiceRef.current = true;
+                setVoiceMode("bulbul");
+              }}
               className={`rounded-md px-2 py-2 transition-opacity duration-200 disabled:opacity-60 ${
                 voiceMode === "bulbul"
                   ? "bg-indigo-600 text-white"
