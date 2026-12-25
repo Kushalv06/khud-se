@@ -1,16 +1,16 @@
 import { useEffect, useRef, useState } from "react";
 import { Pcm16Downsampler } from "../lib/resample";
 import { PcmPlayer, type AiMood } from "../lib/pcmPlayer";
+import {
+  VOICE_LANGUAGE_OPTIONS,
+  getThresholdForLevel,
+} from "../lib/languages";
+import {
+  fetchSessions,
+  type DebateSessionItem,
+} from "../lib/api";
 
 const WS_DEBATE_URL = "ws://localhost:4000/ws/debate";
-
-const DEBATE_LANGUAGES = [
-  { code: "en-IN", label: "English (India)" },
-  { code: "hi-IN", label: "Hindi" },
-  { code: "kn-IN", label: "Kannada" },
-  { code: "ta-IN", label: "Tamil" },
-  { code: "te-IN", label: "Telugu" },
-] as const;
 
 type VoiceMode = "clone" | "bulbul";
 
@@ -26,7 +26,6 @@ interface ChatEntry {
 
 type ServerDebateEvent =
   | { type: "vad"; state: "start" | "end" }
-  | { type: "duck"; active: boolean }
   | { type: "ai_mood"; turnId: number; mood: AiMood }
   | { type: "user_partial"; text: string; languageCode?: string }
   | {
@@ -49,13 +48,74 @@ type ServerDebateEvent =
       audioBase64: string;
       sampleRate: number;
     }
+  | {
+      type: "prism_update";
+      turnNumber: number;
+      maxTurns: number;
+      convictionScore: number;
+      threshold: number;
+      isImpulseProbability: number;
+      excuseType: string;
+      breakdown?: {
+        goalAware: number;
+        thoughtfulPause: number;
+        clearReasoning: number;
+        notDismissive: number;
+      };
+    }
+  | {
+      type: "verdict";
+      outcome: "unlocked" | "vaulted";
+      convictionScore: number;
+      threshold: number;
+      savedAmount: number;
+      vaultUntil?: string;
+    }
   | { type: "interrupt" }
   | { type: "error"; message: string };
+
+interface PrismState {
+  turnNumber: number;
+  maxTurns: number;
+  convictionScore: number;
+  threshold: number;
+  isImpulseProbability: number;
+  excuseType: string;
+  breakdown?: {
+    goalAware: number;
+    thoughtfulPause: number;
+    clearReasoning: number;
+    notDismissive: number;
+  };
+}
+
+interface VerdictState {
+  outcome: "unlocked" | "vaulted";
+  convictionScore: number;
+  threshold: number;
+  savedAmount: number;
+  vaultUntil?: string;
+}
 
 interface DebateCardProps {
   token: string | null;
   hasClonedVoice: boolean;
   defaultLang?: string;
+  strictnessLevel?: number;
+  onVerdict?: () => void;
+}
+
+function formatExcuseLabel(raw: string): string {
+  return raw.replace(/_/g, " ");
+}
+
+function formatRemainingTime(isoDate: string | null): string {
+  if (!isoDate) return "";
+  const ms = new Date(isoDate).getTime() - Date.now();
+  if (ms <= 0) return "Expired";
+  const hours = Math.floor(ms / (1000 * 60 * 60));
+  const mins = Math.floor((ms % (1000 * 60 * 60)) / (1000 * 60));
+  return `${hours}h ${mins}m left`;
 }
 
 function getErrorMessage(err: unknown): string {
@@ -69,6 +129,8 @@ export function DebateCard({
   token,
   hasClonedVoice,
   defaultLang,
+  strictnessLevel = 3,
+  onVerdict,
 }: DebateCardProps) {
   const [item, setItem] = useState("");
   const [price, setPrice] = useState("");
@@ -86,7 +148,14 @@ export function DebateCard({
   const [activeLang, setActiveLang] = useState(defaultLang ?? "en-IN");
   const [messages, setMessages] = useState<ChatEntry[]>([]);
   const [userPartial, setUserPartial] = useState("");
+  const [prismState, setPrismState] = useState<PrismState | null>(null);
+  const [verdict, setVerdict] = useState<VerdictState | null>(null);
+  const [recentSessions, setRecentSessions] = useState<DebateSessionItem[]>([]);
+  const [vaultItems, setVaultItems] = useState<DebateSessionItem[]>([]);
+  const [sessionsRefreshKey, setSessionsRefreshKey] = useState(0);
   const [error, setError] = useState<string | null>(null);
+
+  const currentThreshold = prismState?.threshold ?? getThresholdForLevel(strictnessLevel);
 
   const wsRef = useRef<WebSocket | null>(null);
   const captureCtxRef = useRef<AudioContext | null>(null);
@@ -113,6 +182,29 @@ export function DebateCard({
   useEffect(() => {
     transcriptEndRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages, userPartial]);
+
+  useEffect(() => {
+    if (!token) {
+      setRecentSessions([]);
+      setVaultItems([]);
+      return;
+    }
+
+    let cancelled = false;
+    fetchSessions(token)
+      .then((res) => {
+        if (cancelled) return;
+        setRecentSessions(res.sessions);
+        setVaultItems(res.vaultItems);
+      })
+      .catch(() => {
+        // Keep UI usable if session history fails temporarily.
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [token, sessionsRefreshKey]);
 
   async function releaseResources(waitForFlush: boolean) {
     playerRef.current?.stopImmediately();
@@ -207,7 +299,7 @@ export function DebateCard({
 
     // User gesture rule: create/resume AudioContexts and request mic on line 1.
     const captureCtx = new AudioContext({ sampleRate: 16000 });
-    const playbackCtx = new AudioContext({ sampleRate: 22050 });
+    const playbackCtx = new AudioContext({ sampleRate: 24000 });
     const captureResumePromise = captureCtx.resume();
     const playbackResumePromise = playbackCtx.resume();
     const streamPromise = navigator.mediaDevices.getUserMedia({
@@ -227,6 +319,8 @@ export function DebateCard({
     setError(null);
     setMessages([]);
     setUserPartial("");
+    setPrismState(null);
+    setVerdict(null);
     setIsUserSpeaking(false);
     setIsAiPlaying(false);
     setIsAiGenerating(false);
@@ -284,9 +378,12 @@ export function DebateCard({
       switch (msg.type) {
         case "vad":
           setIsUserSpeaking(msg.state === "start");
-          break;
-        case "duck":
-          playerRef.current?.setDucked(msg.active);
+          if (msg.state === "start" && playerRef.current?.isPlaying()) {
+            // Block any in-flight chunks from the same turn immediately so the
+            // player never restarts a tiny tail blip before server interrupt arrives.
+            blockedThroughTurnIdRef.current = highestAiTurnIdRef.current;
+            playerRef.current.stopImmediately();
+          }
           break;
         case "ai_mood":
           if (msg.turnId <= blockedThroughTurnIdRef.current) {
@@ -373,6 +470,7 @@ export function DebateCard({
           }
           setIsAiGenerating(false);
           setActiveLang(msg.languageCode);
+          playerRef.current?.flushPreRoll();
           setMessages((prev) =>
             prev.map((entry) =>
               entry.role === "assistant" && entry.turnId === msg.turnId
@@ -388,9 +486,10 @@ export function DebateCard({
           if (msg.turnId > highestAiTurnIdRef.current) {
             highestAiTurnIdRef.current = msg.turnId;
           }
+          playerRef.current?.startTurn(msg.turnId);
           playerRef.current?.enqueueBase64Pcm16(
             msg.audioBase64,
-            msg.sampleRate || 22050
+            msg.sampleRate || 24000
           );
           break;
         case "interrupt":
@@ -405,6 +504,28 @@ export function DebateCard({
                 : entry
             )
           );
+          break;
+        case "prism_update":
+          setPrismState({
+            turnNumber: msg.turnNumber,
+            maxTurns: msg.maxTurns,
+            convictionScore: msg.convictionScore,
+            threshold: msg.threshold,
+            isImpulseProbability: msg.isImpulseProbability,
+            excuseType: msg.excuseType,
+            breakdown: msg.breakdown,
+          });
+          break;
+        case "verdict":
+          setVerdict({
+            outcome: msg.outcome,
+            convictionScore: msg.convictionScore,
+            threshold: msg.threshold,
+            savedAmount: msg.savedAmount,
+            vaultUntil: msg.vaultUntil,
+          });
+          setSessionsRefreshKey((k) => k + 1);
+          onVerdict?.();
           break;
         case "error":
           setError(msg.message);
@@ -433,6 +554,7 @@ export function DebateCard({
         setIsAiGenerating(false);
         setUserPartial("");
         setCallStatus("idle");
+        setSessionsRefreshKey((k) => k + 1);
       });
     };
 
@@ -560,7 +682,7 @@ export function DebateCard({
         Full-duplex call: <span className="font-mono text-slate-200">saaras:v4</span>{" "}
         codemix STT into{" "}
         <span className="font-mono text-slate-200">sarvam-105b-conversations</span>{" "}
-        and gapless 22050 Hz streaming TTS with synced barge-in and mid-call
+        and gapless 24000 Hz streaming TTS with synced barge-in and mid-call
         language switching. Use headphones for the cleanest barge-in.
       </p>
 
@@ -601,7 +723,7 @@ export function DebateCard({
             }}
             className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-white outline-none focus:border-indigo-500 disabled:opacity-60"
           >
-            {DEBATE_LANGUAGES.map((opt) => (
+            {VOICE_LANGUAGE_OPTIONS.map((opt) => (
               <option key={opt.code} value={opt.code}>
                 {opt.label} ({opt.code})
               </option>
@@ -693,6 +815,111 @@ export function DebateCard({
         </button>
       </div>
 
+      {/* Live Prism Mindful Awareness Meter */}
+      <div className="space-y-3 rounded-xl border border-slate-800 bg-slate-950/70 p-4">
+        <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div className="flex items-center gap-2">
+            <span className="font-semibold uppercase tracking-wide text-slate-300">
+              Awareness Meter (Sarvam Prism)
+            </span>
+            <span className="rounded bg-slate-800 px-2 py-0.5 font-mono text-slate-200">
+              Turn {prismState?.turnNumber ?? 0}/{prismState?.maxTurns ?? 5}
+            </span>
+          </div>
+          <div className="flex items-center gap-2">
+            {prismState && (
+              <span className="rounded bg-indigo-500/20 px-2 py-0.5 font-mono text-indigo-300">
+                {formatExcuseLabel(prismState.excuseType)}
+              </span>
+            )}
+            <span className="font-mono font-semibold text-white">
+              {prismState?.convictionScore ?? 0}% / {currentThreshold}%
+            </span>
+          </div>
+        </div>
+
+        <div className="relative h-3 w-full overflow-hidden rounded-full bg-slate-800">
+          <div
+            className={`h-full origin-left rounded-full transition-transform duration-300 ${
+              (prismState?.convictionScore ?? 0) >= currentThreshold
+                ? "bg-emerald-500"
+                : (prismState?.convictionScore ?? 0) >= currentThreshold - 15
+                  ? "bg-amber-500"
+                  : "bg-indigo-500"
+            }`}
+            style={{
+              transform: `scaleX(${Math.max(
+                0,
+                Math.min(1, (prismState?.convictionScore ?? 0) / 100)
+              )})`,
+            }}
+          />
+          <div
+            aria-label={`Target awareness ${currentThreshold}%`}
+            className="absolute top-0 h-full w-0.5 bg-white/90"
+            style={{ left: `${currentThreshold}%` }}
+          />
+        </div>
+
+        {prismState?.breakdown && (
+          <div className="grid grid-cols-2 gap-2 pt-1 sm:grid-cols-4">
+            {[
+              { label: "Goal Aware (30%)", value: prismState.breakdown.goalAware },
+              { label: "Thoughtful (30%)", value: prismState.breakdown.thoughtfulPause },
+              { label: "Clear Reason (25%)", value: prismState.breakdown.clearReasoning },
+              { label: "Engaged (15%)", value: prismState.breakdown.notDismissive },
+            ].map((metric) => (
+              <div key={metric.label} className="space-y-1">
+                <div className="flex items-center justify-between text-[10px] text-slate-400">
+                  <span>{metric.label}</span>
+                  <span className="font-mono text-slate-200">{metric.value}%</span>
+                </div>
+                <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-800">
+                  <div
+                    className={`h-full origin-left rounded-full transition-transform duration-300 ${
+                      metric.value >= 70
+                        ? "bg-emerald-400"
+                        : metric.value >= 45
+                          ? "bg-amber-400"
+                          : "bg-slate-500"
+                    }`}
+                    style={{ transform: `scaleX(${metric.value / 100})` }}
+                  />
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {/* Verdict Banner */}
+      {verdict && (
+        <div
+          className={`rounded-xl border px-4 py-3 text-sm ${
+            verdict.outcome === "unlocked"
+              ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-100"
+              : "border-amber-500/40 bg-amber-500/15 text-amber-100"
+          }`}
+        >
+          {verdict.outcome === "unlocked" ? (
+            <p>
+              <strong>Unlocked!</strong> Your conviction reached{" "}
+              <span className="font-mono">{verdict.convictionScore}%</span>{" "}
+              (needed <span className="font-mono">{verdict.threshold}%</span>).
+              Make it intentional.
+            </p>
+          ) : (
+            <p>
+              <strong>Moved to 24-Hour Cool-Off Vault (+₹{verdict.savedAmount} Saved)</strong>{" "}
+              Final conviction:{" "}
+              <span className="font-mono">{verdict.convictionScore}%</span> /{" "}
+              <span className="font-mono">{verdict.threshold}%</span>. Revisit
+              tomorrow if you still want it.
+            </p>
+          )}
+        </div>
+      )}
+
       <div className="max-h-72 min-h-40 space-y-3 overflow-y-auto rounded-xl bg-slate-950/70 p-4">
         {messages.length === 0 && userPartial.length === 0 ? (
           <p className="text-sm text-slate-500">
@@ -756,6 +983,76 @@ export function DebateCard({
           </>
         )}
       </div>
+
+      {/* Cool-Off Vault & Recent Calls */}
+      {token && (vaultItems.length > 0 || recentSessions.length > 0) && (
+        <div className="grid gap-4 border-t border-slate-800 pt-4 sm:grid-cols-2">
+          <div className="space-y-2">
+            <h3 className="text-xs font-semibold uppercase tracking-wide text-amber-300">
+              24h Cool-Off Vault ({vaultItems.length})
+            </h3>
+            {vaultItems.length === 0 ? (
+              <p className="text-xs text-slate-500">No items vaulted right now.</p>
+            ) : (
+              <div className="space-y-2">
+                {vaultItems.slice(0, 5).map((entry) => (
+                  <div
+                    key={entry.id}
+                    className="flex items-center justify-between gap-2 rounded-lg bg-slate-950/70 px-3 py-2 text-xs"
+                  >
+                    <div className="min-w-0">
+                      <p className="truncate font-medium text-slate-100">
+                        {entry.item}
+                      </p>
+                      <p className="text-slate-400">
+                        ₹{entry.price} / {formatExcuseLabel(entry.excuseCategory)}
+                      </p>
+                    </div>
+                    <span className="shrink-0 font-mono text-[11px] text-amber-300">
+                      {formatRemainingTime(entry.vaultUntil)}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <div className="space-y-2">
+            <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-300">
+              Recent Calls ({recentSessions.length})
+            </h3>
+            <div className="space-y-2">
+              {recentSessions.slice(0, 5).map((entry) => (
+                <div
+                  key={entry.id}
+                  className="flex items-center justify-between gap-2 rounded-lg bg-slate-950/70 px-3 py-2 text-xs"
+                >
+                  <div className="min-w-0">
+                    <p className="truncate font-medium text-slate-100">
+                      {entry.item} (₹{entry.price})
+                    </p>
+                    <p className="font-mono text-[11px] text-slate-400">
+                      {entry.convictionScore}% /{" "}
+                      {formatExcuseLabel(entry.excuseCategory)}
+                    </p>
+                  </div>
+                  <span
+                    className={`shrink-0 rounded px-2 py-0.5 font-mono text-[10px] uppercase ${
+                      entry.verdict === "vaulted"
+                        ? "bg-amber-500/20 text-amber-300"
+                        : entry.verdict === "unlocked"
+                          ? "bg-emerald-500/20 text-emerald-300"
+                          : "bg-slate-800 text-slate-400"
+                    }`}
+                  >
+                    {entry.verdict}
+                  </span>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
     </section>
   );
 }
