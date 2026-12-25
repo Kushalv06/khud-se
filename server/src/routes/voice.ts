@@ -134,7 +134,7 @@ function validateWavBuffer(buffer: Buffer): WavValidationResult | WavValidationE
 
 const rawWavParser = express.raw({
   type: "audio/wav",
-  limit: "2mb",
+  limit: "12mb",
 });
 
 function extractSarvamErrorMessage(err: SarvamAIError, fallback: string): string {

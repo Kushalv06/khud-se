@@ -5,7 +5,7 @@ import { requireAuth } from "../middleware/auth";
 import { Goal, toPublicGoal } from "../models/Goal";
 import { DebateSession, toPublicSession } from "../models/DebateSession";
 import { User, toPublicUser } from "../models/User";
-import { STRICTNESS_THRESHOLDS } from "../lib/prism";
+import { MINDFUL_UNLOCK_THRESHOLD, STRICTNESS_THRESHOLDS } from "../lib/prism";
 
 export const goalsRouter = Router();
 export const sessionsRouter = Router();
@@ -178,7 +178,7 @@ goalsRouter.patch("/strictness", async (req: Request, res: Response): Promise<vo
 
     res.status(200).json({
       user: toPublicUser(user),
-      threshold: STRICTNESS_THRESHOLDS[user.strictnessLevel] ?? 70,
+      threshold: STRICTNESS_THRESHOLDS[user.strictnessLevel] ?? MINDFUL_UNLOCK_THRESHOLD,
     });
   } catch (err) {
     console.error("Update strictness error:", err);

@@ -36,6 +36,8 @@ const MAX_HISTORY_MESSAGES = 20;
 const MAX_DEBATE_TURNS = 5;
 const VAULT_DURATION_MS = 24 * 60 * 60 * 1000;
 const MIN_LANG_SWITCH_CONFIDENCE = 0.65;
+const DECIDED_TO_SKIP_THRESHOLD = 0.7;
+const PRISM_WAIT_MS = 450;
 const STT_KEEPALIVE_INTERVAL_MS = 25_000;
 const FIRST_CLAUSE_MIN_CHARS = 35;
 // 20ms of silent 16 kHz mono Int16 PCM (320 samples * 2 bytes = 640 bytes)
@@ -136,6 +138,10 @@ const flushSchema = z.object({
   type: z.literal("flush"),
 });
 
+const manualVaultSchema = z.object({
+  type: z.literal("manual_vault"),
+});
+
 const sttEventSchema = z
   .object({
     event: z.string(),
@@ -225,6 +231,7 @@ type BrowserOutboundMessage =
       threshold: number;
       savedAmount: number;
       vaultUntil?: string;
+      reason?: "mindful_unlock" | "decided_to_skip" | "manual_vault" | "max_turns";
     }
   | { type: "interrupt" }
   | { type: "error"; message: string };
@@ -355,9 +362,10 @@ interface PromptContext {
   turnNumber: number;
   goalName: string | null;
   goalRemaining: number;
-  pastExcuses: string[];
   latestPrism: PrismEvaluation | null;
   threshold: number;
+  verdict: DebateVerdict;
+  vaultReason: "decided_to_skip" | "manual_vault" | "max_turns" | null;
 }
 
 function buildSystemPrompt(ctx: PromptContext): string {
@@ -378,7 +386,11 @@ function buildSystemPrompt(ctx: PromptContext): string {
     );
   }
 
-  if (ctx.latestPrism) {
+  if (ctx.verdict === "vaulted" && ctx.vaultReason === "decided_to_skip") {
+    parts.push(
+      "They just explicitly decided to skip this purchase and save their money toward their goal! Celebrate their decision in 1 short warm sentence with [CALM]."
+    );
+  } else if (ctx.latestPrism) {
     parts.push(
       `Live mindful awareness score: ${ctx.latestPrism.convictionScore}/100 (target: ${ctx.threshold}, goal awareness: ${ctx.latestPrism.breakdown.goalAware}%, thoughtful pause: ${ctx.latestPrism.breakdown.thoughtfulPause}%, clear reason: ${ctx.latestPrism.breakdown.clearReasoning}%).`
     );
@@ -555,6 +567,7 @@ async function handleConnection(
   const currentUser = user;
 
   let callStarted = false;
+  let sessionInitDone = false;
   let tornDown = false;
   let item = "";
   let price = 0;
@@ -587,9 +600,10 @@ async function handleConnection(
   let activeGoalId: Types.ObjectId | null = null;
   let activeGoalName: string | null = null;
   let activeGoalRemaining = 0;
-  let pastExcuses: string[] = [];
   let latestPrism: PrismEvaluation | null = null;
+  let lastPrismTurnNumber = 0;
   let verdict: DebateVerdict = "in_progress";
+  let vaultReason: "decided_to_skip" | "manual_vault" | "max_turns" | null = null;
   const strictnessLevel =
     typeof currentUser.strictnessLevel === "number"
       ? currentUser.strictnessLevel
@@ -648,6 +662,49 @@ async function handleConnection(
     });
   }
 
+  async function vaultSessionAndCreditGoal(
+    reason: "decided_to_skip" | "manual_vault" | "max_turns",
+    convictionScore: number,
+    excuseCategory: string
+  ): Promise<void> {
+    if (verdict !== "in_progress" || tornDown) {
+      return;
+    }
+    // Flip verdict synchronously before any await so concurrent clicks/turns
+    // can never credit savedAmount twice.
+    verdict = "vaulted";
+    vaultReason = reason;
+    const vaultUntil = new Date(Date.now() + VAULT_DURATION_MS);
+
+    sendJsonToBrowser(clientWs, {
+      type: "verdict",
+      outcome: "vaulted",
+      convictionScore,
+      threshold: unlockThreshold,
+      savedAmount: price,
+      vaultUntil: vaultUntil.toISOString(),
+      reason,
+    });
+
+    if (activeGoalId && price > 0) {
+      try {
+        await Goal.findByIdAndUpdate(activeGoalId, {
+          $inc: { savedAmount: price },
+        });
+        activeGoalRemaining = Math.max(0, activeGoalRemaining - price);
+      } catch (err) {
+        console.error("Failed to credit goal savedAmount:", err);
+      }
+    }
+
+    await persistSessionUpdate({
+      verdict: "vaulted",
+      convictionScore,
+      excuseCategory,
+      vaultUntil,
+    });
+  }
+
   async function runPrismForTurn(turnNumber: number, excuseText: string): Promise<void> {
     if (verdict !== "in_progress" || tornDown) {
       return;
@@ -668,10 +725,11 @@ async function handleConnection(
       conversationSummary: summary,
     });
 
-    if (!evaluation || tornDown || verdict !== "in_progress") {
+    if (!evaluation || tornDown || turnNumber < lastPrismTurnNumber) {
       return;
     }
 
+    lastPrismTurnNumber = turnNumber;
     latestPrism = evaluation;
     sendJsonToBrowser(clientWs, {
       type: "prism_update",
@@ -684,51 +742,46 @@ async function handleConnection(
       breakdown: evaluation.breakdown,
     });
 
+    if (verdict !== "in_progress") {
+      return;
+    }
+
+    // Check explicit decision to skip BEFORE mindful unlock so agreeing to save
+    // never accidentally unlocks the purchase.
+    if (evaluation.decidedToSkipProbability >= DECIDED_TO_SKIP_THRESHOLD) {
+      await vaultSessionAndCreditGoal(
+        "decided_to_skip",
+        evaluation.convictionScore,
+        evaluation.excuseType
+      );
+      return;
+    }
+
     if (evaluation.convictionScore >= unlockThreshold) {
       verdict = "unlocked";
-      await persistSessionUpdate({
-        verdict: "unlocked",
-        convictionScore: evaluation.convictionScore,
-        excuseCategory: evaluation.excuseType,
-        vaultUntil: null,
-      });
       sendJsonToBrowser(clientWs, {
         type: "verdict",
         outcome: "unlocked",
         convictionScore: evaluation.convictionScore,
         threshold: unlockThreshold,
         savedAmount: 0,
+        reason: "mindful_unlock",
+      });
+      await persistSessionUpdate({
+        verdict: "unlocked",
+        convictionScore: evaluation.convictionScore,
+        excuseCategory: evaluation.excuseType,
+        vaultUntil: null,
       });
       return;
     }
 
     if (turnNumber >= MAX_DEBATE_TURNS) {
-      verdict = "vaulted";
-      const vaultUntil = new Date(Date.now() + VAULT_DURATION_MS);
-      if (activeGoalId && price > 0) {
-        try {
-          await Goal.findByIdAndUpdate(activeGoalId, {
-            $inc: { savedAmount: price },
-          });
-          activeGoalRemaining = Math.max(0, activeGoalRemaining - price);
-        } catch (err) {
-          console.error("Failed to credit goal savedAmount:", err);
-        }
-      }
-      await persistSessionUpdate({
-        verdict: "vaulted",
-        convictionScore: evaluation.convictionScore,
-        excuseCategory: evaluation.excuseType,
-        vaultUntil,
-      });
-      sendJsonToBrowser(clientWs, {
-        type: "verdict",
-        outcome: "vaulted",
-        convictionScore: evaluation.convictionScore,
-        threshold: unlockThreshold,
-        savedAmount: price,
-        vaultUntil: vaultUntil.toISOString(),
-      });
+      await vaultSessionAndCreditGoal(
+        "max_turns",
+        evaluation.convictionScore,
+        evaluation.excuseType
+      );
       return;
     }
 
@@ -757,6 +810,9 @@ async function handleConnection(
       ttsWs.send(JSON.stringify(payload));
     } else {
       pendingTtsQueue.push(payload);
+      if (!ttsWs) {
+        openTtsSocket();
+      }
     }
   }
 
@@ -982,9 +1038,10 @@ async function handleConnection(
           turnNumber: isOpeningTurn ? 0 : userTurnCount,
           goalName: activeGoalName,
           goalRemaining: activeGoalRemaining,
-          pastExcuses,
           latestPrism,
           threshold: unlockThreshold,
+          verdict,
+          vaultReason,
         }),
       },
       ...conversationHistory,
@@ -1285,15 +1342,24 @@ async function handleConnection(
       const evt = parsed.data;
       switch (evt.event) {
         case "vad.speech_start":
+          if (!sessionInitDone) {
+            break;
+          }
           if (isAssistantActive() || activeTurnId !== null) {
             handleBargeIn();
           }
           sendJsonToBrowser(clientWs, { type: "vad", state: "start" });
           break;
         case "vad.speech_end":
+          if (!sessionInitDone) {
+            break;
+          }
           sendJsonToBrowser(clientWs, { type: "vad", state: "end" });
           break;
         case "transcript.partial": {
+          if (!sessionInitDone) {
+            break;
+          }
           const partialText = normalizeTranscriptText(evt.text);
           if (partialText.length > 0 && (isAssistantActive() || activeTurnId !== null)) {
             handleBargeIn();
@@ -1306,6 +1372,9 @@ async function handleConnection(
           break;
         }
         case "transcript.final": {
+          if (!sessionInitDone) {
+            break;
+          }
           const cleaned = normalizeTranscriptText(evt.text);
           if (cleaned.length === 0) {
             break;
@@ -1333,14 +1402,38 @@ async function handleConnection(
           pushHistory({ role: "user", content: cleaned });
           recordSessionTurn("user", cleaned, evt.language ?? currentLang);
 
+          let currentTurnNum = userTurnCount;
+          let prismPromise: Promise<void> | null = null;
           if (verdict === "in_progress") {
             userTurnCount += 1;
-            const currentTurnNum = userTurnCount;
-            void runPrismForTurn(currentTurnNum, cleaned);
+            currentTurnNum = userTurnCount;
+            prismPromise = runPrismForTurn(currentTurnNum, cleaned);
           }
 
-          void persistSessionUpdate();
-          void runAssistantTurn(false);
+          void (async () => {
+            if (prismPromise) {
+              let waitTimer: ReturnType<typeof setTimeout> | null = null;
+              await Promise.race([
+                prismPromise,
+                new Promise<void>((resolve) => {
+                  waitTimer = setTimeout(resolve, PRISM_WAIT_MS);
+                }),
+              ]);
+              if (waitTimer !== null) {
+                clearTimeout(waitTimer);
+              }
+            }
+
+            if (tornDown) {
+              return;
+            }
+            if (prismPromise && currentTurnNum !== userTurnCount) {
+              return;
+            }
+
+            void persistSessionUpdate();
+            void runAssistantTurn(false);
+          })();
           break;
         }
         case "error":
@@ -1440,7 +1533,7 @@ async function handleConnection(
 
   function handleClientMessage(raw: RawData, isBinary: boolean): void {
     if (isBinary) {
-      if (!callStarted) {
+      if (!callStarted || !sessionInitDone) {
         return;
       }
       const audioBuffer = rawDataToBuffer(raw);
@@ -1501,20 +1594,15 @@ async function handleConnection(
       void (async () => {
         try {
           const ownerId = new Types.ObjectId(ownerUserId);
-          const [activeGoal, recentSessions] = await Promise.all([
-            Goal.findOne({ userId: ownerId, isActive: true })
+          let activeGoal = await Goal.findOne({ userId: ownerId, isActive: true })
+            .select("name targetAmount savedAmount")
+            .lean();
+          if (!activeGoal) {
+            activeGoal = await Goal.findOne({ userId: ownerId })
+              .sort({ updatedAt: -1 })
               .select("name targetAmount savedAmount")
-              .lean(),
-            DebateSession.find({
-              userId: ownerId,
-              verdict: "vaulted",
-              excuseCategory: { $ne: "genuine_need" },
-            })
-              .sort({ createdAt: -1 })
-              .limit(5)
-              .select("item turns")
-              .lean(),
-          ]);
+              .lean();
+          }
 
           if (activeGoal) {
             activeGoalId = activeGoal._id;
@@ -1524,22 +1612,6 @@ async function handleConnection(
               activeGoal.targetAmount - activeGoal.savedAmount
             );
           }
-
-          const extractedExcuses: string[] = [];
-          for (const prev of recentSessions) {
-            for (const turn of prev.turns) {
-              if (turn.role === "user" && turn.text.trim().length > 0) {
-                extractedExcuses.push(turn.text.trim());
-                if (extractedExcuses.length >= 3) {
-                  break;
-                }
-              }
-            }
-            if (extractedExcuses.length >= 3) {
-              break;
-            }
-          }
-          pastExcuses = extractedExcuses;
 
           if (tornDown) {
             return;
@@ -1565,6 +1637,7 @@ async function handleConnection(
         }
 
         if (!tornDown) {
+          sessionInitDone = true;
           void runAssistantTurn(true);
         }
       })();
@@ -1584,6 +1657,19 @@ async function handleConnection(
     if (flushParsed.success) {
       if (sttWs && sttWs.readyState === WebSocket.OPEN) {
         sttWs.send(JSON.stringify({ event: "flush" }));
+      }
+      return;
+    }
+
+    const manualVaultParsed = manualVaultSchema.safeParse(parsedJson);
+    if (manualVaultParsed.success) {
+      if (verdict === "in_progress") {
+        handleBargeIn();
+        void vaultSessionAndCreditGoal(
+          "manual_vault",
+          latestPrism?.convictionScore ?? 0,
+          latestPrism?.excuseType ?? "vague_excuse"
+        );
       }
       return;
     }

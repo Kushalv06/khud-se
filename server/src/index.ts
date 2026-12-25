@@ -12,10 +12,14 @@ import { createDebateWebSocketServer } from "./ws/debate";
 const app = express();
 const port = Number(process.env.PORT) || 4000;
 const mongoUri = process.env.MONGODB_URI;
+const allowedOrigins = (process.env.CLIENT_ORIGIN ?? "http://localhost:5173")
+  .split(",")
+  .map((origin) => origin.trim())
+  .filter((origin) => origin.length > 0);
 
 app.use(
   cors({
-    origin: "http://localhost:5173",
+    origin: allowedOrigins.length > 0 ? allowedOrigins : "http://localhost:5173",
     allowedHeaders: [
       "Content-Type",
       "Authorization",
@@ -48,7 +52,7 @@ app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
     "type" in err &&
     (err as { type?: unknown }).type === "entity.too.large"
   ) {
-    res.status(413).json({ error: "Audio payload exceeds the 2MB limit" });
+    res.status(413).json({ error: "Audio payload exceeds the 12MB limit" });
     return;
   }
 

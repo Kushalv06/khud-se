@@ -13,6 +13,9 @@ import {
 } from "./shared";
 
 const MAX_PENDING_CHUNKS = 50;
+const STT_KEEPALIVE_INTERVAL_MS = 25_000;
+// 20ms of silent 16 kHz mono Int16 PCM (320 samples * 2 bytes = 640 bytes)
+const STT_SILENCE_KEEPALIVE_BASE64 = Buffer.alloc(640).toString("base64");
 
 const clientControlSchema = z.object({
   type: z.literal("flush"),
@@ -77,12 +80,22 @@ export function createLiveSttWebSocketServer(): WebSocketServer {
     const pendingAudio: Buffer[] = [];
     let isClosingUpstream = false;
     let closeTimer: ReturnType<typeof setTimeout> | null = null;
+    let keepAliveTimer: ReturnType<typeof setInterval> | null = null;
+    let lastAudioSentAt = Date.now();
+
+    function clearKeepAliveTimer(): void {
+      if (keepAliveTimer !== null) {
+        clearInterval(keepAliveTimer);
+        keepAliveTimer = null;
+      }
+    }
 
     function forwardAudioBuffer(buffer: Buffer): void {
       if (upstreamWs.readyState !== WebSocket.OPEN || buffer.length === 0) {
         return;
       }
 
+      lastAudioSentAt = Date.now();
       for (let offset = 0; offset < buffer.length; offset += MAX_AUDIO_CHUNK_BYTES) {
         const end = Math.min(offset + MAX_AUDIO_CHUNK_BYTES, buffer.length);
         const chunk = buffer.subarray(offset, end);
@@ -107,6 +120,7 @@ export function createLiveSttWebSocketServer(): WebSocketServer {
         return;
       }
       isClosingUpstream = true;
+      clearKeepAliveTimer();
       pendingAudio.length = 0;
 
       if (upstreamWs.readyState === WebSocket.OPEN) {
@@ -133,6 +147,22 @@ export function createLiveSttWebSocketServer(): WebSocketServer {
         upstreamWs.close(1000, "Client disconnected");
         return;
       }
+      lastAudioSentAt = Date.now();
+      clearKeepAliveTimer();
+      keepAliveTimer = setInterval(() => {
+        if (isClosingUpstream || upstreamWs.readyState !== WebSocket.OPEN) {
+          return;
+        }
+        if (Date.now() - lastAudioSentAt >= STT_KEEPALIVE_INTERVAL_MS) {
+          lastAudioSentAt = Date.now();
+          upstreamWs.send(
+            JSON.stringify({
+              event: "audio_input",
+              audio: STT_SILENCE_KEEPALIVE_BASE64,
+            })
+          );
+        }
+      }, STT_KEEPALIVE_INTERVAL_MS);
       while (pendingAudio.length > 0) {
         const next = pendingAudio.shift();
         if (next) {
@@ -188,6 +218,7 @@ export function createLiveSttWebSocketServer(): WebSocketServer {
           break;
         case "session.end":
           clearCloseTimer();
+          clearKeepAliveTimer();
           if (upstreamWs.readyState === WebSocket.OPEN) {
             upstreamWs.close(1000, "Session ended");
           }
@@ -199,6 +230,7 @@ export function createLiveSttWebSocketServer(): WebSocketServer {
 
     upstreamWs.on("error", (err: Error) => {
       clearCloseTimer();
+      clearKeepAliveTimer();
       sendJsonToClient(clientWs, {
         type: "error",
         message: err.message || "Upstream Sarvam WebSocket error",
@@ -208,6 +240,7 @@ export function createLiveSttWebSocketServer(): WebSocketServer {
 
     upstreamWs.on("close", (code: number) => {
       clearCloseTimer();
+      clearKeepAliveTimer();
       if (clientWs.readyState === WebSocket.OPEN) {
         clientWs.close(safeCloseCode(code), "Upstream closed");
       }

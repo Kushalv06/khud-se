@@ -141,6 +141,9 @@ const debateSessionSchema = new Schema<IDebateSession>(
   }
 );
 
+debateSessionSchema.index({ userId: 1, createdAt: -1 });
+debateSessionSchema.index({ userId: 1, verdict: 1, vaultUntil: 1 });
+
 export function toPublicSession(session: {
   _id: Types.ObjectId;
   goalId: Types.ObjectId | null;

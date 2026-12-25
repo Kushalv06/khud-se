@@ -42,6 +42,7 @@ export interface PrismStateInput {
 export interface PrismEvaluation {
   convictionScore: number;
   isImpulseProbability: number;
+  decidedToSkipProbability: number;
   excuseType: ExcuseType;
   excuseConfidence: number;
   threshold: number;
@@ -74,11 +75,12 @@ function isExcuseType(value: string): value is ExcuseType {
 
 /**
  * Evaluates mindful purchase awareness using Sarvam Prism (/v2/systemone).
- * Uses 4 transparent yes/no (noul) checks + 1 category choice in ONE call:
+ * Uses 5 transparent yes/no (noul) checks + 1 category choice in ONE call:
  *   - goalAware (30 pts): acknowledged their goal or cost trade-off
  *   - thoughtfulPause (30 pts): calm, reflective tone rather than reactive urge
  *   - clearReasoning (25 pts): articulated an honest, clear personal reason
  *   - notDismissive (15 pts): genuinely engaged instead of brushing off the reminder
+ *   - decidedToSkip (verdict gate): explicitly chose to skip/postpone & save money
  * Never passes generation params (temperature, max_tokens, stream, images).
  */
 export async function evaluateWithPrism(
@@ -139,6 +141,15 @@ export async function evaluateWithPrism(
             false: "Brushes off the reminder, gives a low-effort dodge, or refuses to reflect",
           },
         },
+        decidedToSkip: {
+          type: "noul",
+          instructions:
+            "Has the user explicitly decided to skip, cancel, or postpone buying this item to save their money?",
+          criteria: {
+            true: "User commits to skipping, cancelling, waiting, not buying now, or saving the money toward their goal instead",
+            false: "User still wants to buy it, is undecided, or has not committed to skipping it",
+          },
+        },
         excuseType: {
           type: "choice",
           instructions:
@@ -153,6 +164,7 @@ export async function evaluateWithPrism(
     const thoughtfulA = a.thoughtfulPause;
     const clearReasonA = a.clearReasoning;
     const notDismissiveA = a.notDismissive;
+    const decidedToSkipA = a.decidedToSkip;
     const excuseAnswer = a.excuseType;
 
     if (
@@ -164,6 +176,8 @@ export async function evaluateWithPrism(
       clearReasonA.type !== "noul" ||
       !notDismissiveA ||
       notDismissiveA.type !== "noul" ||
+      !decidedToSkipA ||
+      decidedToSkipA.type !== "noul" ||
       !excuseAnswer ||
       excuseAnswer.type !== "choice"
     ) {
@@ -175,6 +189,7 @@ export async function evaluateWithPrism(
     const thoughtfulPause = clamp01(thoughtfulA.noul);
     const clearReasoning = clamp01(clearReasonA.noul);
     const notDismissive = clamp01(notDismissiveA.noul);
+    const decidedToSkip = clamp01(decidedToSkipA.noul);
 
     // Transparent, linear 0-100 score (zero hidden cliff jumps).
     const convictionScore = Math.round(
@@ -192,6 +207,7 @@ export async function evaluateWithPrism(
     return {
       convictionScore,
       isImpulseProbability: Number((1 - thoughtfulPause).toFixed(3)),
+      decidedToSkipProbability: Number(decidedToSkip.toFixed(3)),
       excuseType,
       excuseConfidence: Number(excuseConfidence.toFixed(3)),
       threshold,
