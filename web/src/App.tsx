@@ -418,7 +418,7 @@ export default function App() {
     <main className="mx-auto max-w-3xl px-4 py-10 space-y-6">
       <header className="space-y-1">
         <p className="text-xs font-semibold uppercase tracking-widest text-indigo-400">
-          Future Me / Piece 2 Test Harness
+          Future Me
         </p>
         <h1 className="text-3xl font-bold tracking-tight text-white">
           Voice Cloning Workbench

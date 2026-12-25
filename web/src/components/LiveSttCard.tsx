@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { Pcm16Downsampler } from "../lib/resample";
+import { WS_BASE } from "../lib/api";
 
-const WS_LIVE_STT_URL = "ws://localhost:4000/ws/live-stt";
+const WS_LIVE_STT_URL = `${WS_BASE}/ws/live-stt`;
 
 interface TranscriptTurn {
   text: string;
@@ -312,7 +313,7 @@ export function LiveSttCard({ token }: LiveSttCardProps) {
       <p className="text-sm text-slate-400">
         Streams live 16 kHz mono PCM16 over WebSocket to Sarvam{" "}
         <span className="font-mono text-slate-200">saaras:v4</span> with automatic
-        language detection and keyterm boosting.
+        language detection.
       </p>
 
       {error && (

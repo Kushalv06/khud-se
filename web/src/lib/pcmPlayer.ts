@@ -121,6 +121,7 @@ export class PcmPlayer {
     this.activeTurnId = turnId;
     this.turnPlaybackStarted = false;
     this.nextStartTime = 0;
+    this.carryByte = null;
   }
 
   flushPreRoll(): void {

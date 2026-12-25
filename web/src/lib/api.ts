@@ -1,4 +1,7 @@
-export const API_BASE = "http://localhost:4000";
+export const API_BASE = (
+  import.meta.env.VITE_API_URL ?? "http://localhost:4000"
+).replace(/\/+$/, "");
+export const WS_BASE = API_BASE.replace(/^http/i, "ws");
 export const TOKEN_STORAGE_KEY = "future_me_token";
 
 export interface UserProfile {

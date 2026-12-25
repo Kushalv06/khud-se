@@ -6,11 +6,12 @@ import {
   getThresholdForLevel,
 } from "../lib/languages";
 import {
+  WS_BASE,
   fetchSessions,
   type DebateSessionItem,
 } from "../lib/api";
 
-const WS_DEBATE_URL = "ws://localhost:4000/ws/debate";
+const WS_DEBATE_URL = `${WS_BASE}/ws/debate`;
 
 type VoiceMode = "clone" | "bulbul";
 
@@ -70,6 +71,7 @@ type ServerDebateEvent =
       threshold: number;
       savedAmount: number;
       vaultUntil?: string;
+      reason?: "mindful_unlock" | "decided_to_skip" | "manual_vault" | "max_turns";
     }
   | { type: "interrupt" }
   | { type: "error"; message: string };
@@ -95,6 +97,7 @@ interface VerdictState {
   threshold: number;
   savedAmount: number;
   vaultUntil?: string;
+  reason?: "mindful_unlock" | "decided_to_skip" | "manual_vault" | "max_turns";
 }
 
 interface DebateCardProps {
@@ -174,7 +177,20 @@ export function DebateCard({
   const transcriptEndRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
-    if (hasClonedVoice && !userPickedVoiceRef.current && callStatus === "idle") {
+    if (defaultLang && callStatus === "idle") {
+      setStartLang(defaultLang);
+      setActiveLang(defaultLang);
+    }
+  }, [defaultLang, callStatus]);
+
+  useEffect(() => {
+    if (callStatus !== "idle") {
+      return;
+    }
+    if (!hasClonedVoice) {
+      userPickedVoiceRef.current = false;
+      setVoiceMode("bulbul");
+    } else if (!userPickedVoiceRef.current) {
       setVoiceMode("clone");
     }
   }, [hasClonedVoice, callStatus]);
@@ -523,6 +539,7 @@ export function DebateCard({
             threshold: msg.threshold,
             savedAmount: msg.savedAmount,
             vaultUntil: msg.vaultUntil,
+            reason: msg.reason,
           });
           setSessionsRefreshKey((k) => k + 1);
           onVerdict?.();
@@ -630,8 +647,21 @@ export function DebateCard({
     }
   }
 
+  function handleManualVault() {
+    const activeWs = wsRef.current;
+    if (!activeWs || activeWs.readyState !== WebSocket.OPEN || verdict !== null) {
+      return;
+    }
+    activeWs.send(JSON.stringify({ type: "manual_vault" }));
+  }
+
   const isActive = callStatus === "connecting" || callStatus === "live";
   const isAiSpeaking = isAiPlaying || isAiGenerating;
+  const parsedDisplayPrice = Number(price);
+  const saveButtonPrice =
+    Number.isFinite(parsedDisplayPrice) && parsedDisplayPrice > 0
+      ? Math.round(parsedDisplayPrice)
+      : 0;
 
   const statusLabel = !isActive
     ? "Call idle"
@@ -694,7 +724,7 @@ export function DebateCard({
             disabled={isActive}
             value={item}
             onChange={(e) => setItem(e.target.value)}
-            placeholder="e.g. Swiggy Biryani, Ajio Sneakers"
+            placeholder="e.g. Late-night food order, New sneakers"
             className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-white outline-none focus:border-indigo-500 disabled:opacity-60"
           />
         </label>
@@ -792,13 +822,26 @@ export function DebateCard({
             {callStatus === "stopping" ? "Ending..." : "Start Live Call"}
           </button>
         ) : (
-          <button
-            type="button"
-            onClick={handleEndCall}
-            className="rounded-lg bg-rose-600 px-4 py-2 text-sm font-medium text-white hover:bg-rose-500"
-          >
-            {callStatus === "connecting" ? "Cancel Call" : "End Call"}
-          </button>
+          <>
+            <button
+              type="button"
+              onClick={handleEndCall}
+              className="rounded-lg bg-rose-600 px-4 py-2 text-sm font-medium text-white hover:bg-rose-500"
+            >
+              {callStatus === "connecting" ? "Cancel Call" : "End Call"}
+            </button>
+            {callStatus === "live" && verdict === null && (
+              <button
+                type="button"
+                onClick={handleManualVault}
+                className="rounded-lg bg-amber-600 px-4 py-2 text-sm font-medium text-white hover:bg-amber-500"
+              >
+                {saveButtonPrice > 0
+                  ? `You're Right, Save ₹${saveButtonPrice}`
+                  : "You're Right, Skip It"}
+              </button>
+            )}
+          </>
         )}
 
         <button
@@ -907,6 +950,15 @@ export function DebateCard({
               <span className="font-mono">{verdict.convictionScore}%</span>{" "}
               (needed <span className="font-mono">{verdict.threshold}%</span>).
               Make it intentional.
+            </p>
+          ) : verdict.reason === "decided_to_skip" ||
+            verdict.reason === "manual_vault" ? (
+            <p>
+              <strong>
+                Nice call — skipped &amp; vaulted (+₹{verdict.savedAmount} Saved)
+              </strong>{" "}
+              Added to your 24-hour cool-off vault and credited to your active
+              goal.
             </p>
           ) : (
             <p>
