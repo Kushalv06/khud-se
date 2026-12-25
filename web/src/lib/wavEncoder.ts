@@ -12,6 +12,99 @@ export interface AudioQualityReport {
   warnings: string[];
 }
 
+export interface TrimNormalizeResult {
+  chunks: Int16Array[];
+  trimmedSeconds: number;
+  gainApplied: number;
+}
+
+export function trimAndNormalizePcm16(
+  chunks: Int16Array[],
+  sampleRate: number
+): TrimNormalizeResult {
+  let totalSamples = 0;
+  for (const chunk of chunks) {
+    totalSamples += chunk.length;
+  }
+  if (totalSamples === 0 || sampleRate <= 0) {
+    return { chunks, trimmedSeconds: 0, gainApplied: 1 };
+  }
+
+  const combined = new Int16Array(totalSamples);
+  let writeOffset = 0;
+  let peak = 0;
+  for (const chunk of chunks) {
+    combined.set(chunk, writeOffset);
+    for (let i = 0; i < chunk.length; i += 1) {
+      const abs = Math.abs(chunk[i]);
+      if (abs > peak) {
+        peak = abs;
+      }
+    }
+    writeOffset += chunk.length;
+  }
+
+  // Silence threshold tracks both absolute noise floor and 5% of peak.
+  const threshold = Math.max(Math.round(0.012 * 32768), Math.round(peak * 0.05));
+  let firstSpeech = -1;
+  let lastSpeech = -1;
+  for (let i = 0; i < totalSamples; i += 1) {
+    if (Math.abs(combined[i]) >= threshold) {
+      firstSpeech = i;
+      break;
+    }
+  }
+  for (let i = totalSamples - 1; i >= 0; i -= 1) {
+    if (Math.abs(combined[i]) >= threshold) {
+      lastSpeech = i;
+      break;
+    }
+  }
+
+  if (firstSpeech === -1 || lastSpeech <= firstSpeech) {
+    return { chunks: [combined], trimmedSeconds: 0, gainApplied: 1 };
+  }
+
+  // Keep 150ms of natural padding around speech boundaries.
+  const padSamples = Math.round(sampleRate * 0.15);
+  const start = Math.max(0, firstSpeech - padSamples);
+  const end = Math.min(totalSamples, lastSpeech + padSamples + 1);
+  const trimmed = combined.slice(start, end);
+  const trimmedSeconds = (totalSamples - trimmed.length) / sampleRate;
+
+  // Peak-normalize to -1.5 dBFS (0.84), capping boost at 4x to avoid amplifying room hiss.
+  const targetPeak = Math.round(0.84 * 32767);
+  let trimmedPeak = 0;
+  for (let i = 0; i < trimmed.length; i += 1) {
+    const abs = Math.abs(trimmed[i]);
+    if (abs > trimmedPeak) {
+      trimmedPeak = abs;
+    }
+  }
+
+  let gainApplied = 1;
+  if (trimmedPeak > 0) {
+    const rawGain = targetPeak / trimmedPeak;
+    gainApplied = Math.max(0.5, Math.min(4.0, rawGain));
+    if (Math.abs(gainApplied - 1) > 0.05) {
+      for (let i = 0; i < trimmed.length; i += 1) {
+        trimmed[i] = Math.max(
+          -32768,
+          Math.min(32767, Math.round(trimmed[i] * gainApplied))
+        );
+      }
+    } else {
+      gainApplied = 1;
+    }
+  }
+
+  return {
+    chunks: [trimmed],
+    trimmedSeconds: Number(Math.max(0, trimmedSeconds).toFixed(2)),
+    gainApplied: Number(gainApplied.toFixed(2)),
+  };
+}
+
 export function analyzePcm16Quality(
   chunks: Int16Array[],
   sampleRate: number
