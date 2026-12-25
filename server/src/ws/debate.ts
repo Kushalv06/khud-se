@@ -22,8 +22,23 @@ const MAX_PENDING_AUDIO_CHUNKS = 50;
 const MAX_HISTORY_MESSAGES = 20;
 const MIN_LANG_SWITCH_CONFIDENCE = 0.65;
 const STT_KEEPALIVE_INTERVAL_MS = 25_000;
+const DUCK_SAFETY_TIMEOUT_MS = 1_800;
+const FIRST_CLAUSE_MIN_CHARS = 35;
 // 20ms of silent 16 kHz mono Int16 PCM (320 samples * 2 bytes = 640 bytes)
 const STT_SILENCE_KEEPALIVE_BASE64 = Buffer.alloc(640).toString("base64");
+
+type AiMood = "CALM" | "SKEPTICAL" | "URGENT";
+
+const MOOD_TTS_PARAMS: Record<
+  AiMood,
+  { pace: number; loudness: number; temperature: number }
+> = {
+  CALM: { pace: 1.0, loudness: 1.0, temperature: 0.6 },
+  SKEPTICAL: { pace: 1.07, loudness: 1.1, temperature: 0.72 },
+  URGENT: { pace: 1.16, loudness: 1.25, temperature: 0.85 },
+};
+
+const LEADING_MOOD_TAG_REGEX = /^\[(CALM|SKEPTICAL|URGENT)\]\s*/i;
 
 type SupportedTtsLang =
   | "as-IN"
@@ -152,6 +167,8 @@ const sseChunkSchema = z
 
 type BrowserOutboundMessage =
   | { type: "vad"; state: "start" | "end" }
+  | { type: "duck"; active: boolean }
+  | { type: "ai_mood"; turnId: number; mood: AiMood }
   | { type: "user_partial"; text: string; languageCode?: string }
   | {
       type: "user_final";
@@ -186,6 +203,7 @@ type TtsOutboundMessage =
             output_audio_codec: "linear16";
             speech_sample_rate: number;
             enable_pretts: boolean;
+            pace: number;
           }
         | {
             language_code: BulbulLang;
@@ -193,6 +211,9 @@ type TtsOutboundMessage =
             output_audio_codec: "linear16";
             speech_sample_rate: number;
             enable_preprocessing: boolean;
+            pace: number;
+            loudness: number;
+            temperature: number;
           };
     }
   | { type: "text"; data: { text: string } }
@@ -231,8 +252,10 @@ function resolveVoiceLanguage(
 function buildTtsConfig(
   voiceMode: "clone" | "bulbul",
   voiceId: string | null,
-  lang: SupportedTtsLang
+  lang: SupportedTtsLang,
+  mood: AiMood
 ): TtsOutboundMessage {
+  const params = MOOD_TTS_PARAMS[mood];
   if (voiceMode === "clone" && voiceId) {
     return {
       type: "config",
@@ -242,6 +265,7 @@ function buildTtsConfig(
         output_audio_codec: "linear16",
         speech_sample_rate: TTS_SAMPLE_RATE,
         enable_pretts: true,
+        pace: params.pace,
       },
     };
   }
@@ -255,60 +279,106 @@ function buildTtsConfig(
       output_audio_codec: "linear16",
       speech_sample_rate: TTS_SAMPLE_RATE,
       enable_preprocessing: true,
+      pace: params.pace,
+      loudness: params.loudness,
+      temperature: params.temperature,
     },
   };
+}
+
+function describeStrictness(level: number): string {
+  if (level <= 1) {
+    return "Strictness 1/5: warm, gentle, curious friend helping them reflect without guilt-tripping.";
+  }
+  if (level === 2) {
+    return "Strictness 2/5: supportive but honest, lightly questioning weak excuses.";
+  }
+  if (level === 3) {
+    return "Strictness 3/5: firm, direct mirror. Call out flimsy excuses quickly while staying fair.";
+  }
+  if (level === 4) {
+    return "Strictness 4/5: sharp and skeptical. Push hard on whether they genuinely need this purchase.";
+  }
+  return "Strictness 5/5: brutally direct, zero-BS future self. Short punchy pushback when they rationalize.";
 }
 
 function buildSystemPrompt(
   userName: string,
   item: string,
   price: number,
-  lang: SupportedTtsLang
+  lang: SupportedTtsLang,
+  strictnessLevel: number,
+  turnNumber: number
 ): string {
   const langLabel = LANGUAGE_LABELS[lang];
   return [
     `You are the future self of ${userName}, calling live to help them decide honestly whether to buy "${item}" priced at ₹${price}.`,
+    describeStrictness(strictnessLevel),
+    `Current conversation turn: ${turnNumber}.`,
     "Speak sharply, naturally, and conversationally, like a real phone call.",
+    "Start every reply with exactly one mood tag on the very first token: [CALM], [SKEPTICAL], or [URGENT]. Choose [URGENT] when they push a weak excuse or you are about to lose the argument.",
     "Strictly keep every reply to 1 or 2 short sentences. No bullet points, no markdown, no emojis, no stage directions.",
+    "Never use polite chatbot clichés like 'I understand how you feel', 'That is a great point', 'As your future self', or 'Let me help you with that'.",
     `Reply in ${langLabel} (${lang}).`,
     "CRITICAL: Whenever replying in an Indian language (Hindi, Kannada, Tamil, Telugu, Marathi, Bengali, Gujarati, Punjabi, Malayalam, Odia, or Assamese), write Indic words strictly in native script. Never write pure Romanized Hindi or Kannada. Common English brand names like Swiggy, Zomato, Amazon, Flipkart, Myntra, and UPI are fine.",
   ].join(" ");
 }
 
-function extractCompletedSentences(buffer: string): {
-  sentences: string[];
+function extractSpeakableChunks(
+  buffer: string,
+  allowFirstClauseSplit: boolean
+): {
+  chunks: string[];
   remainder: string;
+  usedClauseSplit: boolean;
 } {
-  const sentences: string[] = [];
+  const chunks: string[] = [];
   let start = 0;
+  let usedClauseSplit = false;
 
   for (let i = 0; i < buffer.length; i += 1) {
     const ch = buffer[i];
-    if (ch !== "." && ch !== "?" && ch !== "!" && ch !== "।") {
+    const isSentenceEnd = ch === "." || ch === "?" || ch === "!" || ch === "।";
+
+    if (isSentenceEnd) {
+      // Avoid splitting decimal numbers like 480.50
+      if (
+        ch === "." &&
+        i > 0 &&
+        i + 1 < buffer.length &&
+        /\d/.test(buffer[i - 1]) &&
+        /\d/.test(buffer[i + 1])
+      ) {
+        continue;
+      }
+
+      const slice = buffer.slice(start, i + 1).trim();
+      if (slice.length > 0) {
+        chunks.push(slice);
+      }
+      start = i + 1;
       continue;
     }
 
-    // Avoid splitting decimal numbers like 480.50
+    // For lower first-word latency, allow one clause break after >= 35 chars.
     if (
-      ch === "." &&
-      i > 0 &&
-      i + 1 < buffer.length &&
-      /\d/.test(buffer[i - 1]) &&
-      /\d/.test(buffer[i + 1])
+      allowFirstClauseSplit &&
+      chunks.length === 0 &&
+      (ch === "," || ch === ";" || ch === ":")
     ) {
-      continue;
+      const candidate = buffer.slice(start, i + 1).trim();
+      if (candidate.length >= FIRST_CLAUSE_MIN_CHARS) {
+        chunks.push(candidate);
+        start = i + 1;
+        usedClauseSplit = true;
+      }
     }
-
-    const slice = buffer.slice(start, i + 1).trim();
-    if (slice.length > 0) {
-      sentences.push(slice);
-    }
-    start = i + 1;
   }
 
   return {
-    sentences,
+    chunks,
     remainder: buffer.slice(start),
+    usedClauseSplit,
   };
 }
 
@@ -366,10 +436,15 @@ async function handleConnection(
     onCloseHandler();
   });
 
-  let user: { name: string; voiceId: string | null; defaultLang: string } | null;
+  let user: {
+    name: string;
+    voiceId: string | null;
+    defaultLang: string;
+    strictnessLevel?: number;
+  } | null;
   try {
     user = await User.findById(userId)
-      .select("name voiceId defaultLang")
+      .select("name voiceId defaultLang strictnessLevel")
       .lean();
   } catch {
     clientWs.close(1011, "Database error");
@@ -405,11 +480,14 @@ async function handleConnection(
   let voiceMode: "clone" | "bulbul" = "bulbul";
   let currentLang: SupportedTtsLang =
     normalizeLanguageCode(currentUser.defaultLang) ?? "en-IN";
-  let configuredTtsLang: SupportedTtsLang | null = null;
+  let currentMood: AiMood = "CALM";
+  let configuredTtsKey: string | null = null;
 
   let sttWs: WebSocket | null = null;
   let sttCloseTimer: ReturnType<typeof setTimeout> | null = null;
   let keepAliveTimer: ReturnType<typeof setInterval> | null = null;
+  let duckSafetyTimer: ReturnType<typeof setTimeout> | null = null;
+  let duckPendingInterrupt = false;
   let lastAudioSentAt = Date.now();
   const pendingAudio: Buffer[] = [];
 
@@ -418,6 +496,7 @@ async function handleConnection(
   let ttsReceivedTextForTurn = false;
 
   let turnCounter = 0;
+  let userTurnCount = 0;
   let activeTurnId: number | null = null;
   let activeAbortController: AbortController | null = null;
   let llmStreamingForTurn = false;
@@ -449,17 +528,32 @@ async function handleConnection(
     }
   }
 
-  function ensureTtsLanguageConfig(lang: SupportedTtsLang): void {
+  function clearDuckState(notifyBrowser: boolean): void {
+    if (duckSafetyTimer !== null) {
+      clearTimeout(duckSafetyTimer);
+      duckSafetyTimer = null;
+    }
+    if (duckPendingInterrupt) {
+      duckPendingInterrupt = false;
+      if (notifyBrowser) {
+        sendJsonToBrowser(clientWs, { type: "duck", active: false });
+      }
+    }
+  }
+
+  function ensureTtsConfig(lang: SupportedTtsLang, mood: AiMood): void {
     const resolved = resolveVoiceLanguage(lang, voiceMode);
+    currentMood = mood;
+    const key = `${resolved}:${mood}`;
     if (!ttsWs || ttsWs.readyState === WebSocket.CONNECTING) {
-      // socket.on("open") will send the initial config using the latest currentLang.
+      // socket.on("open") will send initial config using latest currentLang + currentMood.
       return;
     }
-    if (configuredTtsLang === resolved) {
+    if (configuredTtsKey === key) {
       return;
     }
-    configuredTtsLang = resolved;
-    sendTtsPayload(buildTtsConfig(voiceMode, currentUser.voiceId, resolved));
+    configuredTtsKey = key;
+    sendTtsPayload(buildTtsConfig(voiceMode, currentUser.voiceId, resolved, mood));
   }
 
   function closeSocketQuietly(socket: WebSocket | null, code = 1000, reason = "Done"): void {
@@ -489,7 +583,7 @@ async function handleConnection(
       },
     });
     ttsWs = socket;
-    configuredTtsLang = null;
+    configuredTtsKey = null;
 
     socket.on("open", () => {
       if (tornDown || socket !== ttsWs) {
@@ -498,9 +592,11 @@ async function handleConnection(
       }
 
       const initialLang = resolveVoiceLanguage(currentLang, voiceMode);
-      configuredTtsLang = initialLang;
+      configuredTtsKey = `${initialLang}:${currentMood}`;
       socket.send(
-        JSON.stringify(buildTtsConfig(voiceMode, currentUser.voiceId, initialLang))
+        JSON.stringify(
+          buildTtsConfig(voiceMode, currentUser.voiceId, initialLang, currentMood)
+        )
       );
 
       while (pendingTtsQueue.length > 0) {
@@ -565,7 +661,7 @@ async function handleConnection(
     socket.on("close", () => {
       if (socket === ttsWs) {
         ttsWs = null;
-        configuredTtsLang = null;
+        configuredTtsKey = null;
         if (!llmStreamingForTurn) {
           waitingForTtsFinal = false;
           ttsReceivedTextForTurn = false;
@@ -577,7 +673,7 @@ async function handleConnection(
   function recycleTtsSocket(): void {
     const previous = ttsWs;
     ttsWs = null;
-    configuredTtsLang = null;
+    configuredTtsKey = null;
     pendingTtsQueue = [];
     ttsReceivedTextForTurn = false;
     closeSocketQuietly(previous, 1000, "Interrupted");
@@ -587,6 +683,7 @@ async function handleConnection(
   }
 
   function handleBargeIn(): void {
+    clearDuckState(false);
     if (!isAssistantActive()) {
       return;
     }
@@ -605,6 +702,7 @@ async function handleConnection(
       activeAbortController = null;
     }
 
+    const hadTtsText = ttsReceivedTextForTurn;
     llmStreamingForTurn = false;
     waitingForTtsFinal = false;
     clientAudioPlaying = false;
@@ -613,7 +711,7 @@ async function handleConnection(
 
     sendJsonToBrowser(clientWs, { type: "interrupt" });
 
-    if (ttsReceivedTextForTurn) {
+    if (hadTtsText) {
       recycleTtsSocket();
     } else {
       pendingTtsQueue = [];
@@ -625,10 +723,10 @@ async function handleConnection(
       return;
     }
 
-    // Cancel any previous turn before starting a fresh one.
-    if (activeAbortController) {
-      activeAbortController.abort();
-      activeAbortController = null;
+    // Preempt any active or buffered previous turn completely (prevents audio
+    // from an earlier back-to-back transcript.final leaking into the new turn).
+    if (isAssistantActive() || activeAbortController || ttsReceivedTextForTurn) {
+      handleBargeIn();
     }
 
     const myTurnId = ++turnCounter;
@@ -643,28 +741,94 @@ async function handleConnection(
     const turnLang = currentLang;
     if (!ttsWs) {
       openTtsSocket();
-    } else {
-      ensureTtsLanguageConfig(turnLang);
     }
+
+    if (isOpeningTurn) {
+      // Save the synthetic opener anchor so Turn 1 never sends [system, assistant, user].
+      pushHistory({
+        role: "user",
+        content: `Call just started. I am about to buy "${item}" for ₹${price}. Open the call directly and challenge why I need this right now.`,
+      });
+    } else {
+      userTurnCount += 1;
+    }
+
+    const strictness =
+      typeof currentUser.strictnessLevel === "number"
+        ? currentUser.strictnessLevel
+        : 3;
 
     const messages: ChatMessage[] = [
       {
         role: "system",
-        content: buildSystemPrompt(currentUser.name, item, price, turnLang),
+        content: buildSystemPrompt(
+          currentUser.name,
+          item,
+          price,
+          turnLang,
+          strictness,
+          isOpeningTurn ? 0 : userTurnCount
+        ),
       },
       ...conversationHistory,
     ];
 
-    if (isOpeningTurn) {
-      messages.push({
-        role: "user",
-        content: `Call just started. I am about to buy "${item}" for ₹${price}. Open the call directly and challenge why I need this right now.`,
-      });
-    }
-
+    let moodResolved = false;
+    let moodBuffer = "";
+    let turnMood: AiMood = "CALM";
+    let firstClauseUsed = false;
     let sentenceBuffer = "";
     let fullReply = "";
     let sentAnyText = false;
+
+    function emitVisibleAndSpeak(textChunk: string): void {
+      if (textChunk.length === 0) {
+        return;
+      }
+
+      fullReply += textChunk;
+      currentTurnText = fullReply;
+      sentenceBuffer += textChunk;
+
+      sendJsonToBrowser(clientWs, {
+        type: "ai_text_delta",
+        turnId: myTurnId,
+        text: textChunk,
+      });
+
+      const { chunks, remainder, usedClauseSplit } = extractSpeakableChunks(
+        sentenceBuffer,
+        !firstClauseUsed
+      );
+      if (usedClauseSplit) {
+        firstClauseUsed = true;
+      }
+      sentenceBuffer = remainder;
+
+      for (const chunk of chunks) {
+        const spoken = stripForSpeech(chunk);
+        if (spoken.length === 0) {
+          continue;
+        }
+        ttsReceivedTextForTurn = true;
+        sentAnyText = true;
+        sendTtsPayload({ type: "text", data: { text: spoken } });
+      }
+    }
+
+    function finalizeMood(mood: AiMood, initialVisibleText: string): void {
+      moodResolved = true;
+      turnMood = mood;
+      sendJsonToBrowser(clientWs, {
+        type: "ai_mood",
+        turnId: myTurnId,
+        mood: turnMood,
+      });
+      ensureTtsConfig(turnLang, turnMood);
+      if (initialVisibleText.length > 0) {
+        emitVisibleAndSpeak(initialVisibleText);
+      }
+    }
 
     try {
       const response = await fetch(SARVAM_CHAT_URL, {
@@ -733,33 +897,48 @@ async function handleConnection(
             continue;
           }
 
-          fullReply += delta;
-          currentTurnText = fullReply;
-          sentenceBuffer += delta;
-
-          sendJsonToBrowser(clientWs, {
-            type: "ai_text_delta",
-            turnId: myTurnId,
-            text: delta,
-          });
-
-          const { sentences, remainder } = extractCompletedSentences(sentenceBuffer);
-          sentenceBuffer = remainder;
-
-          for (const sentence of sentences) {
-            const spoken = stripForSpeech(sentence);
-            if (spoken.length === 0) {
+          if (!moodResolved) {
+            moodBuffer += delta;
+            const trimmedStart = moodBuffer.trimStart();
+            if (trimmedStart.length === 0) {
               continue;
             }
-            ttsReceivedTextForTurn = true;
-            sentAnyText = true;
-            sendTtsPayload({ type: "text", data: { text: spoken } });
+            if (!trimmedStart.startsWith("[")) {
+              finalizeMood("CALM", moodBuffer);
+            } else if (trimmedStart.includes("]")) {
+              const match = LEADING_MOOD_TAG_REGEX.exec(trimmedStart);
+              if (match) {
+                const parsedMood = match[1].toUpperCase() as AiMood;
+                const stripped = trimmedStart.slice(match[0].length);
+                finalizeMood(parsedMood, stripped);
+              } else {
+                finalizeMood("CALM", moodBuffer);
+              }
+            } else if (trimmedStart.length >= 16) {
+              finalizeMood("CALM", moodBuffer);
+            }
+            continue;
           }
+
+          emitVisibleAndSpeak(delta);
         }
       }
 
       if (abortController.signal.aborted || activeTurnId !== myTurnId || tornDown) {
         return;
+      }
+
+      if (!moodResolved) {
+        const trimmedStart = moodBuffer.trimStart();
+        const match = LEADING_MOOD_TAG_REGEX.exec(trimmedStart);
+        if (match) {
+          finalizeMood(
+            match[1].toUpperCase() as AiMood,
+            trimmedStart.slice(match[0].length)
+          );
+        } else {
+          finalizeMood("CALM", moodBuffer);
+        }
       }
 
       const trailing = stripForSpeech(sentenceBuffer);
@@ -885,20 +1064,39 @@ async function handleConnection(
       const evt = parsed.data;
       switch (evt.event) {
         case "vad.speech_start":
-          handleBargeIn();
+          if (isAssistantActive() && !duckPendingInterrupt) {
+            duckPendingInterrupt = true;
+            sendJsonToBrowser(clientWs, { type: "duck", active: true });
+            if (duckSafetyTimer !== null) {
+              clearTimeout(duckSafetyTimer);
+            }
+            duckSafetyTimer = setTimeout(() => {
+              clearDuckState(true);
+            }, DUCK_SAFETY_TIMEOUT_MS);
+          }
           sendJsonToBrowser(clientWs, { type: "vad", state: "start" });
           break;
         case "vad.speech_end":
+          // If VAD ended without producing words (cough/tap), restore volume instead of killing AI.
+          if (duckPendingInterrupt) {
+            clearDuckState(true);
+          }
           sendJsonToBrowser(clientWs, { type: "vad", state: "end" });
           break;
-        case "transcript.partial":
+        case "transcript.partial": {
+          const partialText = normalizeTranscriptText(evt.text);
+          if (partialText.length > 0 && (duckPendingInterrupt || isAssistantActive())) {
+            handleBargeIn();
+          }
           sendJsonToBrowser(clientWs, {
             type: "user_partial",
-            text: normalizeTranscriptText(evt.text),
+            text: partialText,
             ...(evt.language ? { languageCode: evt.language } : {}),
           });
           break;
+        }
         case "transcript.final": {
+          clearDuckState(false);
           const cleaned = normalizeTranscriptText(evt.text);
           if (cleaned.length === 0) {
             break;
@@ -912,7 +1110,7 @@ async function handleConnection(
             (confidence === undefined || confidence >= MIN_LANG_SWITCH_CONFIDENCE)
           ) {
             currentLang = detected;
-            ensureTtsLanguageConfig(currentLang);
+            ensureTtsConfig(currentLang, currentMood);
           }
 
           sendJsonToBrowser(clientWs, {
@@ -984,6 +1182,7 @@ async function handleConnection(
     currentTurnText = "";
     activeTurnId = null;
 
+    clearDuckState(false);
     if (keepAliveTimer !== null) {
       clearInterval(keepAliveTimer);
       keepAliveTimer = null;
