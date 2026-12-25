@@ -5,7 +5,8 @@ import cors from "cors";
 import mongoose from "mongoose";
 import { authRouter } from "./routes/auth";
 import { voiceRouter } from "./routes/voice";
-import { attachLiveSttWebSocket } from "./ws/liveStt";
+import { createLiveSttWebSocketServer } from "./ws/liveStt";
+import { createDebateWebSocketServer } from "./ws/debate";
 
 const app = express();
 const port = Number(process.env.PORT) || 4000;
@@ -75,7 +76,30 @@ async function start(): Promise<void> {
   }
 
   const server = http.createServer(app);
-  attachLiveSttWebSocket(server);
+  const liveSttWss = createLiveSttWebSocketServer();
+  const debateWss = createDebateWebSocketServer();
+
+  server.on("upgrade", (req, socket, head) => {
+    let pathname = "/";
+    try {
+      pathname = new URL(req.url ?? "/", "http://localhost").pathname;
+    } catch {
+      socket.destroy();
+      return;
+    }
+
+    if (pathname === "/ws/live-stt") {
+      liveSttWss.handleUpgrade(req, socket, head, (ws) => {
+        liveSttWss.emit("connection", ws, req);
+      });
+    } else if (pathname === "/ws/debate") {
+      debateWss.handleUpgrade(req, socket, head, (ws) => {
+        debateWss.emit("connection", ws, req);
+      });
+    } else {
+      socket.destroy();
+    }
+  });
 
   server.listen(port, () => {
     console.log(`Server listening on http://localhost:${port}`);
