@@ -1,36 +1,29 @@
 import type { IncomingMessage } from "http";
-import jwt, { type JwtPayload } from "jsonwebtoken";
 import { WebSocket, WebSocketServer, type RawData } from "ws";
 import { z } from "zod";
-import { getJwtSecret } from "../middleware/auth";
 import { isSarvamConfigured } from "../lib/sarvam";
 import { User } from "../models/User";
+import {
+  MAX_AUDIO_CHUNK_BYTES,
+  buildSttWsUrl,
+  extractToken,
+  normalizeTranscriptText,
+  rawDataToBuffer,
+  verifyToken,
+} from "./shared";
 
-const SARVAM_REALTIME_STT_URL = "wss://api.sarvam.ai/speech-to-text-realtime/ws";
 const SARVAM_VOICE_CLONE_WS_URL =
   "wss://api.sarvam.ai/voices/clone/ws?send_completion_event=true";
 const SARVAM_BULBUL_WS_URL =
   "wss://api.sarvam.ai/text-to-speech/ws?model=bulbul:v4-flash&send_completion_event=true";
 const SARVAM_CHAT_URL = "https://api.sarvam.ai/v1/chat/completions";
 const TTS_SAMPLE_RATE = 22050;
-const MAX_AUDIO_CHUNK_BYTES = 8192;
 const MAX_PENDING_AUDIO_CHUNKS = 50;
 const MAX_HISTORY_MESSAGES = 20;
 const MIN_LANG_SWITCH_CONFIDENCE = 0.65;
 const STT_KEEPALIVE_INTERVAL_MS = 25_000;
 // 20ms of silent 16 kHz mono Int16 PCM (320 samples * 2 bytes = 640 bytes)
 const STT_SILENCE_KEEPALIVE_BASE64 = Buffer.alloc(640).toString("base64");
-
-const KEYTERMS = [
-  "Swiggy",
-  "Zomato",
-  "Flipkart",
-  "Amazon",
-  "Myntra",
-  "UPI",
-  "KhudSe",
-  "Future Me",
-];
 
 type SupportedTtsLang =
   | "as-IN"
@@ -91,10 +84,6 @@ const LANGUAGE_LABELS: Record<SupportedTtsLang, string> = {
   "ta-IN": "Tamil (Tamil script)",
   "te-IN": "Telugu (Telugu script)",
 };
-
-interface AuthTokenPayload extends JwtPayload {
-  userId: string;
-}
 
 interface ChatMessage {
   role: "system" | "user" | "assistant";
@@ -209,68 +198,12 @@ type TtsOutboundMessage =
   | { type: "text"; data: { text: string } }
   | { type: "flush" };
 
-function buildSttWsUrl(): string {
-  const params: Array<[string, string]> = [
-    ["model", "saaras:v4"],
-    ["language_code", "auto"],
-    ["mode", "codemix"],
-    ["stream_type", "fast"],
-    ["endpointing", "vad"],
-    ["threshold", "0.55"],
-    ["prefix_padding_ms", "300"],
-    ["silence_duration_ms", "650"],
-    ["min_speech_duration_ms", "250"],
-    ["encoding", "linear16"],
-    ["sample_rate", "16000"],
-    ["keyterms", JSON.stringify(KEYTERMS)],
-  ];
-
-  const query = params
-    .map(([key, value]) => `${encodeURIComponent(key)}=${encodeURIComponent(value)}`)
-    .join("&");
-
-  return `${SARVAM_REALTIME_STT_URL}?${query}`;
-}
-
-function normalizeTranscriptText(raw?: string): string {
-  return (raw ?? "").replace(/\s+/g, " ").trim();
-}
-
-function extractToken(req: IncomingMessage): string | null {
-  try {
-    const parsed = new URL(req.url ?? "/", "http://localhost");
-    const token = parsed.searchParams.get("token");
-    return token && token.trim().length > 0 ? token.trim() : null;
-  } catch {
-    return null;
-  }
-}
-
-function verifyToken(token: string): string | null {
-  try {
-    const decoded = jwt.verify(token, getJwtSecret()) as AuthTokenPayload | string;
-    if (
-      typeof decoded !== "object" ||
-      decoded === null ||
-      typeof decoded.userId !== "string" ||
-      decoded.userId.length === 0
-    ) {
-      return null;
-    }
-    return decoded.userId;
-  } catch {
-    return null;
-  }
-}
-
-function rawDataToBuffer(data: RawData): Buffer {
-  if (Buffer.isBuffer(data)) {
-    return data;
-  }
-  if (Array.isArray(data)) {
-    return Buffer.concat(data);
-  }
-  return Buffer.from(data);
+function stripForSpeech(text: string): string {
+  return text
+    .replace(/\p{Extended_Pictographic}/gu, "")
+    .replace(/[*_`#~>[\]]+/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
 }
 
 function normalizeLanguageCode(raw?: string): SupportedTtsLang | null {
@@ -744,7 +677,7 @@ async function handleConnection(
           model: "sarvam-105b-conversations",
           messages,
           stream: true,
-          max_tokens: 120,
+          max_tokens: 220,
         }),
         signal: abortController.signal,
       });
@@ -814,9 +747,13 @@ async function handleConnection(
           sentenceBuffer = remainder;
 
           for (const sentence of sentences) {
+            const spoken = stripForSpeech(sentence);
+            if (spoken.length === 0) {
+              continue;
+            }
             ttsReceivedTextForTurn = true;
             sentAnyText = true;
-            sendTtsPayload({ type: "text", data: { text: sentence } });
+            sendTtsPayload({ type: "text", data: { text: spoken } });
           }
         }
       }
@@ -825,7 +762,7 @@ async function handleConnection(
         return;
       }
 
-      const trailing = sentenceBuffer.trim();
+      const trailing = stripForSpeech(sentenceBuffer);
       if (trailing.length > 0) {
         ttsReceivedTextForTurn = true;
         sentAnyText = true;
