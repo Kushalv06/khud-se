@@ -6,16 +6,6 @@ import { getJwtSecret } from "../middleware/auth";
 export const SARVAM_REALTIME_STT_URL =
   "wss://api.sarvam.ai/speech-to-text-realtime/ws";
 export const MAX_AUDIO_CHUNK_BYTES = 8192;
-export const KEYTERMS = [
-  "Swiggy",
-  "Zomato",
-  "Flipkart",
-  "Amazon",
-  "Myntra",
-  "UPI",
-  "KhudSe",
-  "Future Me",
-];
 
 interface AuthTokenPayload extends JwtPayload {
   userId: string;
@@ -28,13 +18,12 @@ export function buildSttWsUrl(): string {
     ["mode", "codemix"],
     ["stream_type", "fast"],
     ["endpointing", "vad"],
-    ["threshold", "0.55"],
+    ["threshold", "0.60"],
     ["prefix_padding_ms", "300"],
     ["silence_duration_ms", "650"],
     ["min_speech_duration_ms", "250"],
     ["encoding", "linear16"],
     ["sample_rate", "16000"],
-    ["keyterms", JSON.stringify(KEYTERMS)],
   ];
 
   const query = params
