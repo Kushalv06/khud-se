@@ -11,6 +11,7 @@ import {
   type UserProfile,
 } from "./lib/api";
 import { encodeWavFromPcm16 } from "./lib/wavEncoder";
+import { LiveSttCard } from "./components/LiveSttCard";
 
 const LANGUAGE_OPTIONS = [
   { code: "en-IN", label: "English (India)" },
@@ -688,6 +689,9 @@ export default function App() {
           </p>
         )}
       </section>
+
+      {/* Card 4: Live Streaming STT */}
+      <LiveSttCard token={token} />
     </main>
   );
 }
