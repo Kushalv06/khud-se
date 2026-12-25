@@ -1,8 +1,21 @@
 import type { IncomingMessage } from "http";
+import { Types } from "mongoose";
 import { WebSocket, WebSocketServer, type RawData } from "ws";
 import { z } from "zod";
 import { isSarvamConfigured } from "../lib/sarvam";
+import {
+  evaluateWithPrism,
+  getThresholdForStrictness,
+  type ExcuseType,
+  type PrismEvaluation,
+} from "../lib/prism";
 import { User } from "../models/User";
+import { Goal } from "../models/Goal";
+import {
+  DebateSession,
+  type DebateVerdict,
+  type SessionTurn,
+} from "../models/DebateSession";
 import {
   MAX_AUDIO_CHUNK_BYTES,
   buildSttWsUrl,
@@ -17,12 +30,13 @@ const SARVAM_VOICE_CLONE_WS_URL =
 const SARVAM_BULBUL_WS_URL =
   "wss://api.sarvam.ai/text-to-speech/ws?model=bulbul:v4-flash&send_completion_event=true";
 const SARVAM_CHAT_URL = "https://api.sarvam.ai/v1/chat/completions";
-const TTS_SAMPLE_RATE = 22050;
+const TTS_SAMPLE_RATE = 24000;
 const MAX_PENDING_AUDIO_CHUNKS = 50;
 const MAX_HISTORY_MESSAGES = 20;
+const MAX_DEBATE_TURNS = 5;
+const VAULT_DURATION_MS = 24 * 60 * 60 * 1000;
 const MIN_LANG_SWITCH_CONFIDENCE = 0.65;
 const STT_KEEPALIVE_INTERVAL_MS = 25_000;
-const DUCK_SAFETY_TIMEOUT_MS = 1_800;
 const FIRST_CLAUSE_MIN_CHARS = 35;
 // 20ms of silent 16 kHz mono Int16 PCM (320 samples * 2 bytes = 640 bytes)
 const STT_SILENCE_KEEPALIVE_BASE64 = Buffer.alloc(640).toString("base64");
@@ -33,9 +47,9 @@ const MOOD_TTS_PARAMS: Record<
   AiMood,
   { pace: number; loudness: number; temperature: number }
 > = {
-  CALM: { pace: 1.0, loudness: 1.0, temperature: 0.6 },
-  SKEPTICAL: { pace: 1.07, loudness: 1.1, temperature: 0.72 },
-  URGENT: { pace: 1.16, loudness: 1.25, temperature: 0.85 },
+  CALM: { pace: 1.0, loudness: 0.85, temperature: 0.6 },
+  SKEPTICAL: { pace: 1.07, loudness: 0.9, temperature: 0.72 },
+  URGENT: { pace: 1.16, loudness: 0.95, temperature: 0.85 },
 };
 
 const LEADING_MOOD_TAG_REGEX = /^\[(CALM|SKEPTICAL|URGENT)\]\s*/i;
@@ -167,7 +181,6 @@ const sseChunkSchema = z
 
 type BrowserOutboundMessage =
   | { type: "vad"; state: "start" | "end" }
-  | { type: "duck"; active: boolean }
   | { type: "ai_mood"; turnId: number; mood: AiMood }
   | { type: "user_partial"; text: string; languageCode?: string }
   | {
@@ -190,6 +203,29 @@ type BrowserOutboundMessage =
       audioBase64: string;
       sampleRate: number;
     }
+  | {
+      type: "prism_update";
+      turnNumber: number;
+      maxTurns: number;
+      convictionScore: number;
+      threshold: number;
+      isImpulseProbability: number;
+      excuseType: ExcuseType;
+      breakdown: {
+        goalAware: number;
+        thoughtfulPause: number;
+        clearReasoning: number;
+        notDismissive: number;
+      };
+    }
+  | {
+      type: "verdict";
+      outcome: "unlocked" | "vaulted";
+      convictionScore: number;
+      threshold: number;
+      savedAmount: number;
+      vaultUntil?: string;
+    }
   | { type: "interrupt" }
   | { type: "error"; message: string };
 
@@ -204,6 +240,8 @@ type TtsOutboundMessage =
             speech_sample_rate: number;
             enable_pretts: boolean;
             pace: number;
+            min_buffer_size: number;
+            max_chunk_length: number;
           }
         | {
             language_code: BulbulLang;
@@ -214,6 +252,8 @@ type TtsOutboundMessage =
             pace: number;
             loudness: number;
             temperature: number;
+            min_buffer_size: number;
+            max_chunk_length: number;
           };
     }
   | { type: "text"; data: { text: string } }
@@ -266,6 +306,8 @@ function buildTtsConfig(
         speech_sample_rate: TTS_SAMPLE_RATE,
         enable_pretts: true,
         pace: params.pace,
+        min_buffer_size: 140,
+        max_chunk_length: 300,
       },
     };
   }
@@ -282,46 +324,84 @@ function buildTtsConfig(
       pace: params.pace,
       loudness: params.loudness,
       temperature: params.temperature,
+      min_buffer_size: 140,
+      max_chunk_length: 300,
     },
   };
 }
 
 function describeStrictness(level: number): string {
   if (level <= 1) {
-    return "Strictness 1/5: warm, gentle, curious friend helping them reflect without guilt-tripping.";
+    return "Voice tone 1/5 (Soft): very warm, affectionate, comforting version of yourself. Use [CALM] and speak softly like checking in on someone you love.";
   }
   if (level === 2) {
-    return "Strictness 2/5: supportive but honest, lightly questioning weak excuses.";
+    return "Voice tone 2/5 (Gentle): caring, patient, supportive version of yourself. Mostly [CALM], reminding them warmly of what they care about.";
   }
   if (level === 3) {
-    return "Strictness 3/5: firm, direct mirror. Call out flimsy excuses quickly while staying fair.";
+    return "Voice tone 3/5 (Real): honest, close, emotionally connected version of yourself. Balance warmth with a real mirror. Use [CALM] or [SKEPTICAL] naturally.";
   }
   if (level === 4) {
-    return "Strictness 4/5: sharp and skeptical. Push hard on whether they genuinely need this purchase.";
+    return "Voice tone 4/5 (Firm): sharper, tougher, no-sugarcoating future self who genuinely cares and does not want them to regret wasting progress. Use [SKEPTICAL] or [URGENT] when they brush past their goal, while still respecting their final choice.";
   }
-  return "Strictness 5/5: brutally direct, zero-BS future self. Short punchy pushback when they rationalize.";
+  return "Voice tone 5/5 (Tough): very firm, intense, brutally honest future self speaking with real urgency because you have lived through past regrets. Prefer [URGENT] or [SKEPTICAL] to make them truly pause and feel the weight of the choice, while never banning them or claiming they are forbidden.";
 }
 
-function buildSystemPrompt(
-  userName: string,
-  item: string,
-  price: number,
-  lang: SupportedTtsLang,
-  strictnessLevel: number,
-  turnNumber: number
-): string {
-  const langLabel = LANGUAGE_LABELS[lang];
-  return [
-    `You are the future self of ${userName}, calling live to help them decide honestly whether to buy "${item}" priced at ₹${price}.`,
-    describeStrictness(strictnessLevel),
-    `Current conversation turn: ${turnNumber}.`,
-    "Speak sharply, naturally, and conversationally, like a real phone call.",
-    "Start every reply with exactly one mood tag on the very first token: [CALM], [SKEPTICAL], or [URGENT]. Choose [URGENT] when they push a weak excuse or you are about to lose the argument.",
+interface PromptContext {
+  userName: string;
+  item: string;
+  price: number;
+  lang: SupportedTtsLang;
+  strictnessLevel: number;
+  turnNumber: number;
+  goalName: string | null;
+  goalRemaining: number;
+  pastExcuses: string[];
+  latestPrism: PrismEvaluation | null;
+  threshold: number;
+}
+
+function buildSystemPrompt(ctx: PromptContext): string {
+  const langLabel = LANGUAGE_LABELS[ctx.lang];
+  const parts = [
+    `You are literally the future self of ${ctx.userName}, someone who cares deeply about them, knows how hard they work for their goals, and is calling while they consider buying "${ctx.item}" for ₹${ctx.price}.`,
+    "Your core purpose is to help them save more money and spend mindfully.",
+    "Speak like the real, older version of THEM with genuine emotional warmth and personal connection, not like a stranger, therapist, or strict cop.",
+    "Never say they cannot buy it or are forbidden from buying anything. Remind them honestly of their goal and the real trade-off, help them pause and reflect, and make it clear that the final choice is always theirs if they truly want it with eyes open and will not regret it later.",
+    describeStrictness(ctx.strictnessLevel),
+    `Current conversation turn: ${ctx.turnNumber} of ${MAX_DEBATE_TURNS}.`,
+  ];
+
+  if (ctx.goalName) {
+    const remaining = Math.max(0, Math.round(ctx.goalRemaining));
+    parts.push(
+      `Their active goal is "${ctx.goalName}" with ₹${remaining} still left to reach it. Remind them of how spending ₹${ctx.price} moves them slightly further from "${ctx.goalName}", keeping it personal and real.`
+    );
+  }
+
+  if (ctx.latestPrism) {
+    parts.push(
+      `Live mindful awareness score: ${ctx.latestPrism.convictionScore}/100 (target: ${ctx.threshold}, goal awareness: ${ctx.latestPrism.breakdown.goalAware}%, thoughtful pause: ${ctx.latestPrism.breakdown.thoughtfulPause}%, clear reason: ${ctx.latestPrism.breakdown.clearReasoning}%).`
+    );
+    if (ctx.latestPrism.convictionScore >= ctx.threshold) {
+      parts.push(
+        "They have genuinely paused and reflected consciously. Switch to [CALM], acknowledge their honesty warmly, and remind them you trust their choice as long as they won't regret it later."
+      );
+    } else if (ctx.latestPrism.breakdown.goalAware < 50) {
+      parts.push(
+        "They have not really paused on how this affects their goal yet. Bring their goal back into the moment with emotional honesty."
+      );
+    }
+  }
+
+  parts.push(
+    "Start every reply with exactly one mood tag on the very first token: [CALM], [SKEPTICAL], or [URGENT].",
     "Strictly keep every reply to 1 or 2 short sentences. No bullet points, no markdown, no emojis, no stage directions.",
-    "Never use polite chatbot clichés like 'I understand how you feel', 'That is a great point', 'As your future self', or 'Let me help you with that'.",
-    `Reply in ${langLabel} (${lang}).`,
-    "CRITICAL: Whenever replying in an Indian language (Hindi, Kannada, Tamil, Telugu, Marathi, Bengali, Gujarati, Punjabi, Malayalam, Odia, or Assamese), write Indic words strictly in native script. Never write pure Romanized Hindi or Kannada. Common English brand names like Swiggy, Zomato, Amazon, Flipkart, Myntra, and UPI are fine.",
-  ].join(" ");
+    "Never use robotic filler like 'I understand how you feel', 'That is a great point', 'As your future self', or 'Let me help you with that'.",
+    `Reply in ${langLabel} (${ctx.lang}).`,
+    "CRITICAL: Whenever replying in an Indian language (Hindi, Kannada, Tamil, Telugu, Marathi, Bengali, Gujarati, Punjabi, Malayalam, Odia, or Assamese), write Indic words strictly in native script. Never write pure Romanized Hindi or Kannada."
+  );
+
+  return parts.join(" ");
 }
 
 function extractSpeakableChunks(
@@ -471,6 +551,7 @@ async function handleConnection(
   }
 
   const sarvamApiKey = process.env.SARVAM_API_KEY as string;
+  const ownerUserId = userId;
   const currentUser = user;
 
   let callStarted = false;
@@ -486,8 +567,6 @@ async function handleConnection(
   let sttWs: WebSocket | null = null;
   let sttCloseTimer: ReturnType<typeof setTimeout> | null = null;
   let keepAliveTimer: ReturnType<typeof setInterval> | null = null;
-  let duckSafetyTimer: ReturnType<typeof setTimeout> | null = null;
-  let duckPendingInterrupt = false;
   let lastAudioSentAt = Date.now();
   const pendingAudio: Buffer[] = [];
 
@@ -504,7 +583,160 @@ async function handleConnection(
   let clientAudioPlaying = false;
   let currentTurnText = "";
 
+  let sessionId: Types.ObjectId | null = null;
+  let activeGoalId: Types.ObjectId | null = null;
+  let activeGoalName: string | null = null;
+  let activeGoalRemaining = 0;
+  let pastExcuses: string[] = [];
+  let latestPrism: PrismEvaluation | null = null;
+  let verdict: DebateVerdict = "in_progress";
+  const strictnessLevel =
+    typeof currentUser.strictnessLevel === "number"
+      ? currentUser.strictnessLevel
+      : 3;
+  const unlockThreshold = getThresholdForStrictness(strictnessLevel);
+  const sessionTurns: SessionTurn[] = [];
   const conversationHistory: ChatMessage[] = [];
+
+  async function persistSessionUpdate(extra?: {
+    verdict?: DebateVerdict;
+    convictionScore?: number;
+    excuseCategory?: string;
+    vaultUntil?: Date | null;
+  }): Promise<void> {
+    if (!sessionId) {
+      return;
+    }
+    try {
+      await DebateSession.findByIdAndUpdate(sessionId, {
+        $set: {
+          turns: sessionTurns,
+          languageCode: currentLang,
+          ...(extra?.verdict ? { verdict: extra.verdict } : {}),
+          ...(typeof extra?.convictionScore === "number"
+            ? { convictionScore: extra.convictionScore }
+            : {}),
+          ...(extra?.excuseCategory ? { excuseCategory: extra.excuseCategory } : {}),
+          ...(extra?.vaultUntil !== undefined ? { vaultUntil: extra.vaultUntil } : {}),
+        },
+      });
+    } catch (err) {
+      console.error("Failed to persist debate session:", err);
+    }
+  }
+
+  function maybeFinalizeActiveTurn(): void {
+    if (!llmStreamingForTurn && !waitingForTtsFinal && !clientAudioPlaying) {
+      activeTurnId = null;
+    }
+  }
+
+  function recordSessionTurn(
+    role: "user" | "assistant",
+    text: string,
+    languageCode?: string
+  ): void {
+    const cleaned = normalizeTranscriptText(text);
+    if (cleaned.length === 0) {
+      return;
+    }
+    sessionTurns.push({
+      role,
+      text: cleaned,
+      ...(languageCode ? { languageCode } : {}),
+      timestamp: new Date(),
+    });
+  }
+
+  async function runPrismForTurn(turnNumber: number, excuseText: string): Promise<void> {
+    if (verdict !== "in_progress" || tornDown) {
+      return;
+    }
+
+    const summary = sessionTurns
+      .map((t) => `${t.role === "user" ? "User" : "FutureSelf"}: ${t.text}`)
+      .join(" | ");
+
+    const evaluation = await evaluateWithPrism({
+      item,
+      price,
+      goalName: activeGoalName ?? "general savings",
+      goalRemaining: activeGoalRemaining,
+      strictnessLevel,
+      turnNumber,
+      latestExcuse: excuseText,
+      conversationSummary: summary,
+    });
+
+    if (!evaluation || tornDown || verdict !== "in_progress") {
+      return;
+    }
+
+    latestPrism = evaluation;
+    sendJsonToBrowser(clientWs, {
+      type: "prism_update",
+      turnNumber,
+      maxTurns: MAX_DEBATE_TURNS,
+      convictionScore: evaluation.convictionScore,
+      threshold: unlockThreshold,
+      isImpulseProbability: evaluation.isImpulseProbability,
+      excuseType: evaluation.excuseType,
+      breakdown: evaluation.breakdown,
+    });
+
+    if (evaluation.convictionScore >= unlockThreshold) {
+      verdict = "unlocked";
+      await persistSessionUpdate({
+        verdict: "unlocked",
+        convictionScore: evaluation.convictionScore,
+        excuseCategory: evaluation.excuseType,
+        vaultUntil: null,
+      });
+      sendJsonToBrowser(clientWs, {
+        type: "verdict",
+        outcome: "unlocked",
+        convictionScore: evaluation.convictionScore,
+        threshold: unlockThreshold,
+        savedAmount: 0,
+      });
+      return;
+    }
+
+    if (turnNumber >= MAX_DEBATE_TURNS) {
+      verdict = "vaulted";
+      const vaultUntil = new Date(Date.now() + VAULT_DURATION_MS);
+      if (activeGoalId && price > 0) {
+        try {
+          await Goal.findByIdAndUpdate(activeGoalId, {
+            $inc: { savedAmount: price },
+          });
+          activeGoalRemaining = Math.max(0, activeGoalRemaining - price);
+        } catch (err) {
+          console.error("Failed to credit goal savedAmount:", err);
+        }
+      }
+      await persistSessionUpdate({
+        verdict: "vaulted",
+        convictionScore: evaluation.convictionScore,
+        excuseCategory: evaluation.excuseType,
+        vaultUntil,
+      });
+      sendJsonToBrowser(clientWs, {
+        type: "verdict",
+        outcome: "vaulted",
+        convictionScore: evaluation.convictionScore,
+        threshold: unlockThreshold,
+        savedAmount: price,
+        vaultUntil: vaultUntil.toISOString(),
+      });
+      return;
+    }
+
+    await persistSessionUpdate({
+      convictionScore: evaluation.convictionScore,
+      excuseCategory: evaluation.excuseType,
+    });
+  }
 
   function isAssistantActive(): boolean {
     return llmStreamingForTurn || waitingForTtsFinal || clientAudioPlaying;
@@ -525,19 +757,6 @@ async function handleConnection(
       ttsWs.send(JSON.stringify(payload));
     } else {
       pendingTtsQueue.push(payload);
-    }
-  }
-
-  function clearDuckState(notifyBrowser: boolean): void {
-    if (duckSafetyTimer !== null) {
-      clearTimeout(duckSafetyTimer);
-      duckSafetyTimer = null;
-    }
-    if (duckPendingInterrupt) {
-      duckPendingInterrupt = false;
-      if (notifyBrowser) {
-        sendJsonToBrowser(clientWs, { type: "duck", active: false });
-      }
     }
   }
 
@@ -639,6 +858,7 @@ async function handleConnection(
         if (!llmStreamingForTurn) {
           waitingForTtsFinal = false;
           ttsReceivedTextForTurn = false;
+          maybeFinalizeActiveTurn();
         }
       } else if (msg.type === "error") {
         sendJsonToBrowser(clientWs, {
@@ -683,8 +903,7 @@ async function handleConnection(
   }
 
   function handleBargeIn(): void {
-    clearDuckState(false);
-    if (!isAssistantActive()) {
+    if (!isAssistantActive() && activeTurnId === null) {
       return;
     }
 
@@ -747,28 +966,26 @@ async function handleConnection(
       // Save the synthetic opener anchor so Turn 1 never sends [system, assistant, user].
       pushHistory({
         role: "user",
-        content: `Call just started. I am about to buy "${item}" for ₹${price}. Open the call directly and challenge why I need this right now.`,
+        content: `Call just started. I am about to buy "${item}" for ₹${price}. Start the call naturally and ask why I need this right now.`,
       });
-    } else {
-      userTurnCount += 1;
     }
-
-    const strictness =
-      typeof currentUser.strictnessLevel === "number"
-        ? currentUser.strictnessLevel
-        : 3;
 
     const messages: ChatMessage[] = [
       {
         role: "system",
-        content: buildSystemPrompt(
-          currentUser.name,
+        content: buildSystemPrompt({
+          userName: currentUser.name,
           item,
           price,
-          turnLang,
-          strictness,
-          isOpeningTurn ? 0 : userTurnCount
-        ),
+          lang: turnLang,
+          strictnessLevel,
+          turnNumber: isOpeningTurn ? 0 : userTurnCount,
+          goalName: activeGoalName,
+          goalRemaining: activeGoalRemaining,
+          pastExcuses,
+          latestPrism,
+          threshold: unlockThreshold,
+        }),
       },
       ...conversationHistory,
     ];
@@ -796,9 +1013,10 @@ async function handleConnection(
         text: textChunk,
       });
 
+      const allowFirstClause = voiceMode === "bulbul" && !firstClauseUsed;
       const { chunks, remainder, usedClauseSplit } = extractSpeakableChunks(
         sentenceBuffer,
-        !firstClauseUsed
+        allowFirstClause
       );
       if (usedClauseSplit) {
         firstClauseUsed = true;
@@ -812,7 +1030,8 @@ async function handleConnection(
         }
         ttsReceivedTextForTurn = true;
         sentAnyText = true;
-        sendTtsPayload({ type: "text", data: { text: spoken } });
+        // Trailing space keeps prosody continuous across multiple chunks in one turn.
+        sendTtsPayload({ type: "text", data: { text: `${spoken} ` } });
       }
     }
 
@@ -958,6 +1177,8 @@ async function handleConnection(
       currentTurnText = "";
       if (cleanedReply.length > 0) {
         pushHistory({ role: "assistant", content: cleanedReply });
+        recordSessionTurn("assistant", cleanedReply, turnLang);
+        void persistSessionUpdate();
       }
 
       sendJsonToBrowser(clientWs, {
@@ -1064,28 +1285,17 @@ async function handleConnection(
       const evt = parsed.data;
       switch (evt.event) {
         case "vad.speech_start":
-          if (isAssistantActive() && !duckPendingInterrupt) {
-            duckPendingInterrupt = true;
-            sendJsonToBrowser(clientWs, { type: "duck", active: true });
-            if (duckSafetyTimer !== null) {
-              clearTimeout(duckSafetyTimer);
-            }
-            duckSafetyTimer = setTimeout(() => {
-              clearDuckState(true);
-            }, DUCK_SAFETY_TIMEOUT_MS);
+          if (isAssistantActive() || activeTurnId !== null) {
+            handleBargeIn();
           }
           sendJsonToBrowser(clientWs, { type: "vad", state: "start" });
           break;
         case "vad.speech_end":
-          // If VAD ended without producing words (cough/tap), restore volume instead of killing AI.
-          if (duckPendingInterrupt) {
-            clearDuckState(true);
-          }
           sendJsonToBrowser(clientWs, { type: "vad", state: "end" });
           break;
         case "transcript.partial": {
           const partialText = normalizeTranscriptText(evt.text);
-          if (partialText.length > 0 && (duckPendingInterrupt || isAssistantActive())) {
+          if (partialText.length > 0 && (isAssistantActive() || activeTurnId !== null)) {
             handleBargeIn();
           }
           sendJsonToBrowser(clientWs, {
@@ -1096,7 +1306,6 @@ async function handleConnection(
           break;
         }
         case "transcript.final": {
-          clearDuckState(false);
           const cleaned = normalizeTranscriptText(evt.text);
           if (cleaned.length === 0) {
             break;
@@ -1122,6 +1331,15 @@ async function handleConnection(
           });
 
           pushHistory({ role: "user", content: cleaned });
+          recordSessionTurn("user", cleaned, evt.language ?? currentLang);
+
+          if (verdict === "in_progress") {
+            userTurnCount += 1;
+            const currentTurnNum = userTurnCount;
+            void runPrismForTurn(currentTurnNum, cleaned);
+          }
+
+          void persistSessionUpdate();
           void runAssistantTurn(false);
           break;
         }
@@ -1182,7 +1400,6 @@ async function handleConnection(
     currentTurnText = "";
     activeTurnId = null;
 
-    clearDuckState(false);
     if (keepAliveTimer !== null) {
       clearInterval(keepAliveTimer);
       keepAliveTimer = null;
@@ -1209,6 +1426,15 @@ async function handleConnection(
       const socket = ttsWs;
       ttsWs = null;
       closeSocketQuietly(socket, 1000, "Client closed");
+    }
+
+    if (sessionId) {
+      if (verdict === "in_progress") {
+        verdict = "abandoned";
+        void persistSessionUpdate({ verdict: "abandoned" });
+      } else {
+        void persistSessionUpdate();
+      }
     }
   }
 
@@ -1271,13 +1497,86 @@ async function handleConnection(
 
       openSttSocket();
       openTtsSocket();
-      void runAssistantTurn(true);
+
+      void (async () => {
+        try {
+          const ownerId = new Types.ObjectId(ownerUserId);
+          const [activeGoal, recentSessions] = await Promise.all([
+            Goal.findOne({ userId: ownerId, isActive: true })
+              .select("name targetAmount savedAmount")
+              .lean(),
+            DebateSession.find({
+              userId: ownerId,
+              verdict: "vaulted",
+              excuseCategory: { $ne: "genuine_need" },
+            })
+              .sort({ createdAt: -1 })
+              .limit(5)
+              .select("item turns")
+              .lean(),
+          ]);
+
+          if (activeGoal) {
+            activeGoalId = activeGoal._id;
+            activeGoalName = activeGoal.name;
+            activeGoalRemaining = Math.max(
+              0,
+              activeGoal.targetAmount - activeGoal.savedAmount
+            );
+          }
+
+          const extractedExcuses: string[] = [];
+          for (const prev of recentSessions) {
+            for (const turn of prev.turns) {
+              if (turn.role === "user" && turn.text.trim().length > 0) {
+                extractedExcuses.push(turn.text.trim());
+                if (extractedExcuses.length >= 3) {
+                  break;
+                }
+              }
+            }
+            if (extractedExcuses.length >= 3) {
+              break;
+            }
+          }
+          pastExcuses = extractedExcuses;
+
+          if (tornDown) {
+            return;
+          }
+
+          const created = await DebateSession.create({
+            userId: ownerId,
+            goalId: activeGoalId,
+            item,
+            price,
+            strictnessLevel,
+            languageCode: currentLang,
+            voiceMode,
+            turns: [],
+            convictionScore: 0,
+            excuseCategory: "vague_excuse",
+            verdict: "in_progress",
+            vaultUntil: null,
+          });
+          sessionId = created._id;
+        } catch (err) {
+          console.error("Failed to initialize debate session:", err);
+        }
+
+        if (!tornDown) {
+          void runAssistantTurn(true);
+        }
+      })();
       return;
     }
 
     const playbackParsed = playbackStateSchema.safeParse(parsedJson);
     if (playbackParsed.success) {
       clientAudioPlaying = playbackParsed.data.isPlaying;
+      if (!clientAudioPlaying) {
+        maybeFinalizeActiveTurn();
+      }
       return;
     }
 
