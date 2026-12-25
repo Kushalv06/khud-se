@@ -1,4 +1,4 @@
-import type { IncomingMessage, Server } from "http";
+import type { IncomingMessage } from "http";
 import jwt, { type JwtPayload } from "jsonwebtoken";
 import { WebSocket, WebSocketServer, type RawData } from "ws";
 import { z } from "zod";
@@ -54,7 +54,7 @@ function buildSarvamWsUrl(): string {
   const params: Array<[string, string]> = [
     ["model", "saaras:v4"],
     ["language_code", "auto"],
-    ["mode", "transcribe"],
+    ["mode", "codemix"],
     ["stream_type", "fast"],
     ["endpointing", "vad"],
     ["encoding", "linear16"],
@@ -119,8 +119,8 @@ function safeCloseCode(code: number): number {
   return 1000;
 }
 
-export function attachLiveSttWebSocket(server: Server): WebSocketServer {
-  const wss = new WebSocketServer({ server, path: "/ws/live-stt" });
+export function createLiveSttWebSocketServer(): WebSocketServer {
+  const wss = new WebSocketServer({ noServer: true });
 
   wss.on("connection", (clientWs: WebSocket, req: IncomingMessage) => {
     const token = extractToken(req);
