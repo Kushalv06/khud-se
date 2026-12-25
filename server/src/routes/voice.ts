@@ -35,6 +35,103 @@ const speakSchema = z.object({
   languageCode: languageSchema.optional(),
 });
 
+const MIN_CLONE_DURATION_SECONDS = 3;
+const MAX_CLONE_DURATION_SECONDS = 60;
+
+interface WavValidationResult {
+  ok: true;
+  sampleRate: number;
+  channels: number;
+  bitsPerSample: number;
+  durationSeconds: number;
+}
+
+interface WavValidationError {
+  ok: false;
+  error: string;
+}
+
+function validateWavBuffer(buffer: Buffer): WavValidationResult | WavValidationError {
+  if (buffer.length < 44) {
+    return { ok: false, error: "Request body is too small to be a valid WAV file" };
+  }
+
+  const riff = buffer.toString("ascii", 0, 4);
+  const wave = buffer.toString("ascii", 8, 12);
+  if (riff !== "RIFF" || wave !== "WAVE") {
+    return { ok: false, error: "Invalid WAV container (missing RIFF/WAVE header)" };
+  }
+
+  let offset = 12;
+  let audioFormat = 0;
+  let channels = 0;
+  let sampleRate = 0;
+  let byteRate = 0;
+  let bitsPerSample = 0;
+  let foundFmt = false;
+  let dataSize = 0;
+  let foundData = false;
+
+  while (offset + 8 <= buffer.length) {
+    const chunkId = buffer.toString("ascii", offset, offset + 4);
+    const chunkSize = buffer.readUInt32LE(offset + 4);
+    const chunkStart = offset + 8;
+
+    if (chunkStart + chunkSize > buffer.length && chunkId !== "data") {
+      return { ok: false, error: "Corrupted WAV chunk length" };
+    }
+
+    if (chunkId === "fmt " && chunkSize >= 16) {
+      audioFormat = buffer.readUInt16LE(chunkStart);
+      channels = buffer.readUInt16LE(chunkStart + 2);
+      sampleRate = buffer.readUInt32LE(chunkStart + 4);
+      byteRate = buffer.readUInt32LE(chunkStart + 8);
+      bitsPerSample = buffer.readUInt16LE(chunkStart + 14);
+      foundFmt = true;
+    } else if (chunkId === "data") {
+      dataSize = Math.min(chunkSize, buffer.length - chunkStart);
+      foundData = true;
+    }
+
+    offset = chunkStart + chunkSize + (chunkSize % 2);
+  }
+
+  if (!foundFmt || !foundData) {
+    return { ok: false, error: "Invalid WAV file (missing fmt or data chunk)" };
+  }
+  if (audioFormat !== 1) {
+    return { ok: false, error: "WAV audio must use uncompressed PCM format" };
+  }
+  if (channels < 1 || channels > 2) {
+    return { ok: false, error: "WAV audio must be mono or stereo" };
+  }
+  if (bitsPerSample !== 16) {
+    return { ok: false, error: "WAV audio must be 16-bit PCM" };
+  }
+  if (sampleRate < 8000 || sampleRate > 48000 || byteRate <= 0) {
+    return { ok: false, error: `Unsupported WAV sample rate: ${sampleRate} Hz` };
+  }
+  if (dataSize <= 0) {
+    return { ok: false, error: "WAV audio contains no PCM samples" };
+  }
+
+  const durationSeconds = dataSize / byteRate;
+  if (durationSeconds < MIN_CLONE_DURATION_SECONDS) {
+    return {
+      ok: false,
+      error: `Audio clip is too short (${durationSeconds.toFixed(1)}s). Record at least ${MIN_CLONE_DURATION_SECONDS} seconds.`,
+    };
+  }
+  if (durationSeconds > MAX_CLONE_DURATION_SECONDS) {
+    return {
+      ok: false,
+      error: `Audio clip is too long (${durationSeconds.toFixed(1)}s). Keep it under ${MAX_CLONE_DURATION_SECONDS} seconds.`,
+    };
+  }
+
+  return { ok: true, sampleRate, channels, bitsPerSample, durationSeconds };
+}
+
 const rawWavParser = express.raw({
   type: "audio/wav",
   limit: "2mb",
@@ -128,10 +225,16 @@ voiceRouter.post(
     }
     const language: SupportedLanguage = languageParsed.data;
 
-    if (!Buffer.isBuffer(req.body) || req.body.length <= 44) {
+    if (!Buffer.isBuffer(req.body)) {
       res.status(400).json({
         error: "Request body must be a non-empty audio/wav buffer",
       });
+      return;
+    }
+
+    const wavCheck = validateWavBuffer(req.body);
+    if (!wavCheck.ok) {
+      res.status(400).json({ error: wavCheck.error });
       return;
     }
 
@@ -142,11 +245,11 @@ voiceRouter.post(
         return;
       }
 
-      if (user.voiceId) {
-        await deleteSarvamVoiceIgnoringNotFound(user.voiceId);
-      }
-
+      const previousVoiceId = user.voiceId;
       const audioBuffer = req.body;
+
+      // Create the new voice before deleting the old one so a failed upload
+      // never destroys the user's existing working voice.
       const created = await sarvam.voiceCloning.createVoice({
         file: {
           data: audioBuffer,
@@ -164,11 +267,26 @@ voiceRouter.post(
       user.voiceId = voiceId;
       await user.save();
 
+      if (previousVoiceId && previousVoiceId !== voiceId) {
+        try {
+          await deleteSarvamVoiceIgnoringNotFound(previousVoiceId);
+        } catch (cleanupErr) {
+          console.error("Failed to delete previous cloned voice:", cleanupErr);
+        }
+      }
+
       res.status(201).json({
         voiceId,
         referenceText,
+        durationSeconds: Number(wavCheck.durationSeconds.toFixed(1)),
       });
     } catch (err) {
+      if (err instanceof SarvamAIError && err.statusCode === 403) {
+        res.status(403).json({
+          error: "Sarvam voice limit reached. Delete an existing cloned voice and try again.",
+        });
+        return;
+      }
       sendSarvamError(res, err, "Failed to clone voice");
     }
   }
