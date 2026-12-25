@@ -13,6 +13,7 @@ import {
 import {
   analyzePcm16Quality,
   encodeWavFromPcm16,
+  trimAndNormalizePcm16,
   type AudioQualityReport,
 } from "./lib/wavEncoder";
 import { LiveSttCard } from "./components/LiveSttCard";
@@ -25,6 +26,15 @@ const LANGUAGE_OPTIONS = [
   { code: "ta-IN", label: "Tamil" },
   { code: "te-IN", label: "Telugu" },
 ] as const;
+
+const TELEPROMPTER_SCRIPTS: Partial<Record<string, string>> = {
+  "en-IN":
+    "Wait, seriously? Pause for ten seconds and think! Do you actually need to spend that money today, or are you just bored and scrolling again? Your future self is going to thank you for closing this app right now!",
+  "hi-IN":
+    "रुक जाओ, सच में? दस सेकंड रुको और सोचो! क्या तुम्हें आज वाकई इस चीज़ की ज़रूरत है, या बस बोर होकर स्क्रॉल कर रहे हो? अभी ये ऐप बंद कर दो, बाद वाला तुम खुद को शुक्रिया कहेगा!",
+  "kn-IN":
+    "ನಿಲ್ಸು, ನಿಜವಾಗ್ಲೂನಾ? ಹತ್ತು ಸೆಕೆಂಡ್ ಯೋಚಿಸು! ನಿನಗೆ ಇವತ್ತು ಇದು ನಿಜಕ್ಕೂ ಬೇಕಾ, ಅಥವಾ ಬೋರ್ ಆಗಿ ಸ್ಕ್ರಾಲ್ ಮಾಡ್ತಿದ್ದೀಯಾ? ಈಗಲೇ ಈ ಆಪ್ ಕ್ಲೋಸ್ ಮಾಡು, ಮುಂದಿನ ನೀನು ನಿನಗೆ ಥ್ಯಾಂಕ್ಸ್ ಹೇಳ್ತೀಯಾ!",
+};
 
 function formatTimer(totalSeconds: number): string {
   const mins = Math.floor(totalSeconds / 60);
@@ -62,13 +72,16 @@ export default function App() {
   const [authError, setAuthError] = useState<string | null>(null);
 
   // Card 2: Recorder & clone state
+  const [cloneLang, setCloneLang] = useState<string>("en-IN");
   const [consentChecked, setConsentChecked] = useState(false);
+  const [countdown, setCountdown] = useState<number | null>(null);
   const [isRecording, setIsRecording] = useState(false);
   const [recordingSeconds, setRecordingSeconds] = useState(0);
   const [actualSampleRate, setActualSampleRate] = useState<number | null>(null);
   const [recordedBlob, setRecordedBlob] = useState<Blob | null>(null);
   const [recordedUrl, setRecordedUrl] = useState<string | null>(null);
   const [referenceText, setReferenceText] = useState<string | null>(null);
+  const [trimSummary, setTrimSummary] = useState<string | null>(null);
   const [voiceLoading, setVoiceLoading] = useState(false);
   const [voiceError, setVoiceError] = useState<string | null>(null);
   const [voiceNotice, setVoiceNotice] = useState<string | null>(null);
@@ -90,6 +103,7 @@ export default function App() {
   const silentGainRef = useRef<GainNode | null>(null);
   const chunksRef = useRef<Int16Array[]>([]);
   const timerRef = useRef<number | null>(null);
+  const cancelCountdownRef = useRef(false);
   const outputAudioRef = useRef<HTMLAudioElement | null>(null);
 
   // Restore session on load
@@ -149,6 +163,7 @@ export default function App() {
   // Cleanup active recording if component unmounts
   useEffect(() => {
     return () => {
+      cancelCountdownRef.current = true;
       if (timerRef.current !== null) {
         window.clearInterval(timerRef.current);
       }
@@ -208,7 +223,9 @@ export default function App() {
     setRecordedBlob(null);
     setRecordedUrl(null);
     setAudioQuality(null);
+    setTrimSummary(null);
     setRecordingSeconds(0);
+    cancelCountdownRef.current = false;
     chunksRef.current = [];
     audioCtxRef.current = audioCtx;
     setActualSampleRate(audioCtx.sampleRate);
@@ -222,6 +239,33 @@ export default function App() {
       ]);
       acquiredStream = stream;
       streamRef.current = stream;
+
+      // 3-2-1 visual countdown so user can start reading cleanly with zero hesitation.
+      for (const n of [3, 2, 1]) {
+        if (cancelCountdownRef.current) {
+          stream.getTracks().forEach((track) => track.stop());
+          streamRef.current = null;
+          if (audioCtx.state !== "closed") {
+            await audioCtx.close();
+          }
+          audioCtxRef.current = null;
+          setCountdown(null);
+          return;
+        }
+        setCountdown(n);
+        await new Promise((resolve) => window.setTimeout(resolve, 1000));
+      }
+      setCountdown(null);
+
+      if (cancelCountdownRef.current) {
+        stream.getTracks().forEach((track) => track.stop());
+        streamRef.current = null;
+        if (audioCtx.state !== "closed") {
+          await audioCtx.close();
+        }
+        audioCtxRef.current = null;
+        return;
+      }
 
       const sourceNode = audioCtx.createMediaStreamSource(stream);
       const workletNode = new AudioWorkletNode(audioCtx, "pcm-processor");
@@ -254,6 +298,7 @@ export default function App() {
       }
       audioCtxRef.current = null;
       setIsRecording(false);
+      setCountdown(null);
       setVoiceError(`Microphone recording failed: ${getErrorMessage(err)}`);
     }
   }
@@ -294,11 +339,15 @@ export default function App() {
     streamRef.current = null;
     audioCtxRef.current = null;
 
-    const quality = analyzePcm16Quality(chunksRef.current, sampleRate);
-    const wavBlob = encodeWavFromPcm16(chunksRef.current, sampleRate);
+    const processed = trimAndNormalizePcm16(chunksRef.current, sampleRate);
+    const quality = analyzePcm16Quality(processed.chunks, sampleRate);
+    const wavBlob = encodeWavFromPcm16(processed.chunks, sampleRate);
     chunksRef.current = [];
     setActualSampleRate(sampleRate);
     setAudioQuality(quality);
+    setTrimSummary(
+      `Trimmed ${processed.trimmedSeconds.toFixed(1)}s silence / Gain ${processed.gainApplied.toFixed(2)}x`
+    );
     setRecordedBlob(wavBlob);
     setRecordedUrl(URL.createObjectURL(wavBlob));
   }
@@ -315,7 +364,7 @@ export default function App() {
     setVoiceNotice(null);
 
     try {
-      const result = await cloneVoice(token, recordedBlob, "en-IN");
+      const result = await cloneVoice(token, recordedBlob, cloneLang);
       setReferenceText(result.referenceText);
       setUser((prev) => (prev ? { ...prev, voiceId: result.voiceId } : prev));
       setVoiceNotice("Voice cloned and saved to your account.");
@@ -522,8 +571,43 @@ export default function App() {
         </div>
 
         <p className="text-sm text-slate-400">
-          Record <strong className="text-slate-200">10 to 15 seconds</strong> of clear speech in a quiet room (single speaker).
+          Pick the language you will record in, read the expressive script below
+          for <strong className="text-slate-200">10 to 15 seconds</strong> with
+          natural energy (quiet room, single speaker). Start/end silence is
+          trimmed and volume is normalized automatically.
         </p>
+
+        <div className="space-y-3 rounded-xl border border-slate-800 bg-slate-950/60 p-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <label className="flex items-center gap-2 text-sm text-slate-300">
+              <span>Recording language</span>
+              <select
+                disabled={isRecording || countdown !== null}
+                value={cloneLang}
+                onChange={(e) => setCloneLang(e.target.value)}
+                className="rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-white outline-none focus:border-indigo-500 disabled:opacity-60"
+              >
+                {LANGUAGE_OPTIONS.map((opt) => (
+                  <option key={opt.code} value={opt.code}>
+                    {opt.label} ({opt.code})
+                  </option>
+                ))}
+              </select>
+            </label>
+            {countdown !== null && (
+              <span className="rounded-full bg-amber-500/20 px-3 py-1 font-mono text-sm font-semibold text-amber-300">
+                Starting in {countdown}...
+              </span>
+            )}
+          </div>
+          <p className="text-xs uppercase tracking-wide text-indigo-300">
+            Teleprompter Script
+          </p>
+          <p className="text-sm leading-relaxed text-slate-100">
+            {TELEPROMPTER_SCRIPTS[cloneLang] ??
+              "Speak clearly in your chosen language for 12 seconds. Include a short question and an excited line so your cloned voice captures natural rhythm."}
+          </p>
+        </div>
 
         <label className="flex items-start gap-2.5 text-sm text-slate-200">
           <input
@@ -550,7 +634,17 @@ export default function App() {
         )}
 
         <div className="flex flex-wrap items-center gap-3">
-          {!isRecording ? (
+          {countdown !== null ? (
+            <button
+              type="button"
+              onClick={() => {
+                cancelCountdownRef.current = true;
+              }}
+              className="rounded-lg border border-amber-500/40 px-4 py-2 text-sm font-medium text-amber-300 hover:bg-amber-500/10"
+            >
+              Cancel ({countdown})
+            </button>
+          ) : !isRecording ? (
             <button
               type="button"
               disabled={!user || voiceLoading}
@@ -607,6 +701,12 @@ export default function App() {
                 <span className="font-mono text-slate-300">
                   {audioQuality.durationSeconds.toFixed(1)}s
                 </span>
+              </>
+            )}
+            {trimSummary && (
+              <>
+                {" "}
+                / <span className="font-mono text-emerald-300">{trimSummary}</span>
               </>
             )}
           </p>
