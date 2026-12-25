@@ -1,27 +1,18 @@
 import type { IncomingMessage } from "http";
-import jwt, { type JwtPayload } from "jsonwebtoken";
 import { WebSocket, WebSocketServer, type RawData } from "ws";
 import { z } from "zod";
-import { getJwtSecret } from "../middleware/auth";
 import { isSarvamConfigured } from "../lib/sarvam";
+import {
+  MAX_AUDIO_CHUNK_BYTES,
+  buildSttWsUrl,
+  extractToken,
+  normalizeTranscriptText,
+  rawDataToBuffer,
+  safeCloseCode,
+  verifyToken,
+} from "./shared";
 
-const SARVAM_REALTIME_STT_URL = "wss://api.sarvam.ai/speech-to-text-realtime/ws";
-const MAX_AUDIO_CHUNK_BYTES = 8192;
 const MAX_PENDING_CHUNKS = 50;
-const KEYTERMS = [
-  "Swiggy",
-  "Zomato",
-  "Flipkart",
-  "Amazon",
-  "Myntra",
-  "UPI",
-  "KhudSe",
-  "Future Me",
-];
-
-interface AuthTokenPayload extends JwtPayload {
-  userId: string;
-}
 
 const clientControlSchema = z.object({
   type: z.literal("flush"),
@@ -50,73 +41,10 @@ type ClientOutboundMessage =
     }
   | { type: "error"; message: string; isFatal?: boolean };
 
-function buildSarvamWsUrl(): string {
-  const params: Array<[string, string]> = [
-    ["model", "saaras:v4"],
-    ["language_code", "auto"],
-    ["mode", "codemix"],
-    ["stream_type", "fast"],
-    ["endpointing", "vad"],
-    ["encoding", "linear16"],
-    ["sample_rate", "16000"],
-    ["keyterms", JSON.stringify(KEYTERMS)],
-  ];
-
-  const query = params
-    .map(([key, value]) => `${encodeURIComponent(key)}=${encodeURIComponent(value)}`)
-    .join("&");
-
-  return `${SARVAM_REALTIME_STT_URL}?${query}`;
-}
-
-function extractToken(req: IncomingMessage): string | null {
-  try {
-    const parsed = new URL(req.url ?? "/", "http://localhost");
-    const token = parsed.searchParams.get("token");
-    return token && token.trim().length > 0 ? token.trim() : null;
-  } catch {
-    return null;
-  }
-}
-
-function verifyToken(token: string): string | null {
-  try {
-    const decoded = jwt.verify(token, getJwtSecret()) as AuthTokenPayload | string;
-    if (
-      typeof decoded !== "object" ||
-      decoded === null ||
-      typeof decoded.userId !== "string" ||
-      decoded.userId.length === 0
-    ) {
-      return null;
-    }
-    return decoded.userId;
-  } catch {
-    return null;
-  }
-}
-
-function rawDataToBuffer(data: RawData): Buffer {
-  if (Buffer.isBuffer(data)) {
-    return data;
-  }
-  if (Array.isArray(data)) {
-    return Buffer.concat(data);
-  }
-  return Buffer.from(data);
-}
-
 function sendJsonToClient(ws: WebSocket, payload: ClientOutboundMessage): void {
   if (ws.readyState === WebSocket.OPEN) {
     ws.send(JSON.stringify(payload));
   }
-}
-
-function safeCloseCode(code: number): number {
-  if (code === 1000 || (code >= 3000 && code <= 4999)) {
-    return code;
-  }
-  return 1000;
 }
 
 export function createLiveSttWebSocketServer(): WebSocketServer {
@@ -140,7 +68,7 @@ export function createLiveSttWebSocketServer(): WebSocketServer {
     }
 
     const sarvamApiKey = process.env.SARVAM_API_KEY as string;
-    const upstreamWs = new WebSocket(buildSarvamWsUrl(), {
+    const upstreamWs = new WebSocket(buildSttWsUrl(), {
       headers: {
         "api-subscription-key": sarvamApiKey,
       },
@@ -237,14 +165,14 @@ export function createLiveSttWebSocketServer(): WebSocketServer {
         case "transcript.partial":
           sendJsonToClient(clientWs, {
             type: "partial",
-            text: evt.text ?? "",
+            text: normalizeTranscriptText(evt.text),
             ...(evt.language ? { languageCode: evt.language } : {}),
           });
           break;
         case "transcript.final":
           sendJsonToClient(clientWs, {
             type: "final",
-            text: evt.text ?? "",
+            text: normalizeTranscriptText(evt.text),
             ...(evt.language ? { languageCode: evt.language } : {}),
             ...(typeof evt.language_confidence === "number"
               ? { confidence: evt.language_confidence }
