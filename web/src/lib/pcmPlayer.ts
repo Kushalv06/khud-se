@@ -81,6 +81,10 @@ export class PcmPlayer {
     this.nextStartTime = startAt + buffer.duration;
   }
 
+  isPlaying(): boolean {
+    return this.activeSources.size > 0;
+  }
+
   stopImmediately(): void {
     const wasPlaying = this.activeSources.size > 0;
     for (const source of this.activeSources) {
