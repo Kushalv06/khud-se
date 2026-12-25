@@ -1,0 +1,155 @@
+export const API_BASE = "http://localhost:4000";
+export const TOKEN_STORAGE_KEY = "future_me_token";
+
+export interface UserProfile {
+  id: string;
+  name: string;
+  email: string;
+  voiceId: string | null;
+  defaultLang: string;
+  strictnessLevel: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AuthResponse {
+  token: string;
+  user: UserProfile;
+}
+
+export interface CloneVoiceResponse {
+  voiceId: string;
+  referenceText: string | null;
+}
+
+export interface SpeakResponse {
+  audioBase64: string;
+  mimeType: string;
+}
+
+export class ApiError extends Error {
+  status: number;
+
+  constructor(message: string, status: number) {
+    super(message);
+    this.status = status;
+  }
+}
+
+async function parseError(response: Response): Promise<string> {
+  try {
+    const data = (await response.json()) as {
+      error?: string;
+      details?: Array<{ field?: string; message?: string }>;
+    };
+    if (data.details && data.details.length > 0) {
+      const detailText = data.details
+        .map((d) => (d.field ? `${d.field}: ${d.message}` : d.message))
+        .filter(Boolean)
+        .join(" | ");
+      return data.error ? `${data.error} (${detailText})` : detailText;
+    }
+    if (data.error) {
+      return data.error;
+    }
+  } catch {
+    // Non-JSON response fallback below.
+  }
+  return `Request failed with status ${response.status}`;
+}
+
+async function requestJson<T>(
+  path: string,
+  options: RequestInit = {},
+  token?: string | null
+): Promise<T> {
+  const headers = new Headers(options.headers);
+  if (options.body && !headers.has("Content-Type")) {
+    headers.set("Content-Type", "application/json");
+  }
+  if (token) {
+    headers.set("Authorization", `Bearer ${token}`);
+  }
+
+  const response = await fetch(`${API_BASE}${path}`, {
+    ...options,
+    headers,
+  });
+
+  if (!response.ok) {
+    throw new ApiError(await parseError(response), response.status);
+  }
+
+  return (await response.json()) as T;
+}
+
+export function registerUser(payload: {
+  name: string;
+  email: string;
+  password: string;
+}): Promise<AuthResponse> {
+  return requestJson<AuthResponse>("/api/auth/register", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function loginUser(payload: {
+  email: string;
+  password: string;
+}): Promise<AuthResponse> {
+  return requestJson<AuthResponse>("/api/auth/login", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function fetchMe(token: string): Promise<{ user: UserProfile }> {
+  return requestJson<{ user: UserProfile }>("/api/auth/me", { method: "GET" }, token);
+}
+
+export async function cloneVoice(
+  token: string,
+  wavBlob: Blob,
+  language: string = "en-IN"
+): Promise<CloneVoiceResponse> {
+  const response = await fetch(`${API_BASE}/api/voice/clone`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "Content-Type": "audio/wav",
+      "x-voice-consent": "true",
+      "x-voice-language": language,
+    },
+    body: wavBlob,
+  });
+
+  if (!response.ok) {
+    throw new ApiError(await parseError(response), response.status);
+  }
+
+  return (await response.json()) as CloneVoiceResponse;
+}
+
+export function speakInVoice(
+  token: string,
+  payload: { text: string; languageCode: string }
+): Promise<SpeakResponse> {
+  return requestJson<SpeakResponse>(
+    "/api/voice/speak",
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+    },
+    token
+  );
+}
+
+export function deleteClonedVoice(token: string): Promise<{ deleted: boolean }> {
+  return requestJson<{ deleted: boolean }>(
+    "/api/voice",
+    { method: "DELETE" },
+    token
+  );
+}
+
