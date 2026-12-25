@@ -1,9 +1,11 @@
 import "dotenv/config";
+import http from "http";
 import express, { type NextFunction, type Request, type Response } from "express";
 import cors from "cors";
 import mongoose from "mongoose";
 import { authRouter } from "./routes/auth";
 import { voiceRouter } from "./routes/voice";
+import { attachLiveSttWebSocket } from "./ws/liveStt";
 
 const app = express();
 const port = Number(process.env.PORT) || 4000;
@@ -72,7 +74,10 @@ async function start(): Promise<void> {
     console.warn("MONGODB_URI is not set; starting with database disconnected");
   }
 
-  app.listen(port, () => {
+  const server = http.createServer(app);
+  attachLiveSttWebSocket(server);
+
+  server.listen(port, () => {
     console.log(`Server listening on http://localhost:${port}`);
   });
 }
