@@ -1,7 +1,20 @@
+export type AiMood = "CALM" | "SKEPTICAL" | "URGENT";
+
+const MOOD_GAIN: Record<AiMood, number> = {
+  CALM: 1.0,
+  SKEPTICAL: 1.08,
+  URGENT: 1.2,
+};
+
+const DUCK_GAIN = 0.15;
+
 export class PcmPlayer {
   private readonly audioCtx: AudioContext;
+  private readonly compressor: DynamicsCompressorNode;
   private readonly activeSources = new Set<AudioBufferSourceNode>();
   private turnGain: GainNode | null = null;
+  private baseGain = MOOD_GAIN.CALM;
+  private isDucked = false;
   private nextStartTime = 0;
   private carryByte: number | null = null;
   private readonly onPlayingChange?: (isPlaying: boolean) => void;
@@ -12,16 +25,52 @@ export class PcmPlayer {
   ) {
     this.audioCtx = audioCtx;
     this.onPlayingChange = onPlayingChange;
+
+    // DynamicsCompressor prevents clipping/harshness when URGENT gain boosts voice.
+    const compressor = audioCtx.createDynamicsCompressor();
+    compressor.threshold.value = -16;
+    compressor.knee.value = 18;
+    compressor.ratio.value = 6;
+    compressor.attack.value = 0.005;
+    compressor.release.value = 0.12;
+    compressor.connect(audioCtx.destination);
+    this.compressor = compressor;
   }
 
   private getOrCreateTurnGain(): GainNode {
     if (!this.turnGain) {
       const gain = this.audioCtx.createGain();
-      gain.gain.value = 1;
-      gain.connect(this.audioCtx.destination);
+      gain.gain.value = this.isDucked ? DUCK_GAIN : this.baseGain;
+      gain.connect(this.compressor);
       this.turnGain = gain;
     }
     return this.turnGain;
+  }
+
+  private rampCurrentGain(target: number, durationSeconds: number): void {
+    if (!this.turnGain || this.audioCtx.state === "closed") {
+      return;
+    }
+    const now = this.audioCtx.currentTime;
+    const param = this.turnGain.gain;
+    param.cancelScheduledValues(now);
+    param.setValueAtTime(param.value, now);
+    param.linearRampToValueAtTime(target, now + durationSeconds);
+  }
+
+  setMood(mood: AiMood): void {
+    this.baseGain = MOOD_GAIN[mood];
+    if (!this.isDucked) {
+      this.rampCurrentGain(this.baseGain, 0.04);
+    }
+  }
+
+  setDucked(ducked: boolean): void {
+    if (this.isDucked === ducked) {
+      return;
+    }
+    this.isDucked = ducked;
+    this.rampCurrentGain(ducked ? DUCK_GAIN : this.baseGain, 0.035);
   }
 
   enqueueBase64Pcm16(base64: string, sampleRate = 22050): void {
@@ -103,6 +152,7 @@ export class PcmPlayer {
 
     this.activeSources.clear();
     this.turnGain = null;
+    this.isDucked = false;
     this.nextStartTime = 0;
     this.carryByte = null;
 
