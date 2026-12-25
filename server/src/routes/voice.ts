@@ -1,0 +1,252 @@
+import express, { Router, type Request, type Response } from "express";
+import { SarvamAIError, type SarvamAI } from "sarvamai";
+import { z } from "zod";
+import { requireAuth } from "../middleware/auth";
+import { User } from "../models/User";
+import { isSarvamConfigured, sarvam } from "../lib/sarvam";
+
+export const voiceRouter = Router();
+
+const SUPPORTED_LANGUAGES = [
+  "as-IN",
+  "bn-IN",
+  "en-IN",
+  "gu-IN",
+  "hi-IN",
+  "kn-IN",
+  "ml-IN",
+  "mr-IN",
+  "od-IN",
+  "pa-IN",
+  "ta-IN",
+  "te-IN",
+] as const;
+
+type SupportedLanguage = (typeof SUPPORTED_LANGUAGES)[number];
+
+const languageSchema = z.enum(SUPPORTED_LANGUAGES);
+
+const speakSchema = z.object({
+  text: z
+    .string()
+    .trim()
+    .min(1, "Text is required")
+    .max(1000, "Text must be 1000 characters or fewer"),
+  languageCode: languageSchema.optional(),
+});
+
+const rawWavParser = express.raw({
+  type: "audio/wav",
+  limit: "2mb",
+});
+
+function extractSarvamErrorMessage(err: SarvamAIError, fallback: string): string {
+  const body = err.body;
+  if (typeof body === "string" && body.trim().length > 0) {
+    return body;
+  }
+  if (typeof body === "object" && body !== null) {
+    const record = body as Record<string, unknown>;
+    if (Array.isArray(record.failure_reasons) && record.failure_reasons.length > 0) {
+      return record.failure_reasons.map(String).join("; ");
+    }
+    if (typeof record.message === "string" && record.message.trim().length > 0) {
+      return record.message;
+    }
+    if (typeof record.detail === "string" && record.detail.trim().length > 0) {
+      return record.detail;
+    }
+    if (typeof record.error === "string" && record.error.trim().length > 0) {
+      return record.error;
+    }
+    if (typeof record.error === "object" && record.error !== null) {
+      const nested = record.error as Record<string, unknown>;
+      if (typeof nested.message === "string" && nested.message.trim().length > 0) {
+        return nested.message;
+      }
+    }
+  }
+  return err.message || fallback;
+}
+
+function sendSarvamError(res: Response, err: unknown, fallback: string): void {
+  if (err instanceof SarvamAIError) {
+    const status = err.statusCode;
+    const mappedStatus =
+      status && [400, 401, 403, 404, 422, 429].includes(status) ? status : 502;
+    res.status(mappedStatus).json({
+      error: extractSarvamErrorMessage(err, fallback),
+    });
+    return;
+  }
+
+  console.error(fallback, err);
+  res.status(500).json({ error: fallback });
+}
+
+async function deleteSarvamVoiceIgnoringNotFound(voiceId: string): Promise<void> {
+  try {
+    await sarvam.voiceCloning.deleteVoice(voiceId);
+  } catch (err) {
+    if (err instanceof SarvamAIError && err.statusCode === 404) {
+      return;
+    }
+    throw err;
+  }
+}
+
+voiceRouter.use(requireAuth);
+
+voiceRouter.post(
+  "/clone",
+  rawWavParser,
+  async (req: Request, res: Response): Promise<void> => {
+    if (!isSarvamConfigured()) {
+      res.status(500).json({ error: "SARVAM_API_KEY is not configured" });
+      return;
+    }
+
+    const consentHeader = req.headers["x-voice-consent"];
+    if (consentHeader !== "true") {
+      res.status(400).json({
+        error: "Voice cloning consent header (x-voice-consent: true) is required",
+      });
+      return;
+    }
+
+    const rawLanguage = req.headers["x-voice-language"];
+    const languageCandidate =
+      typeof rawLanguage === "string" && rawLanguage.trim().length > 0
+        ? rawLanguage.trim()
+        : "en-IN";
+    const languageParsed = languageSchema.safeParse(languageCandidate);
+    if (!languageParsed.success) {
+      res.status(400).json({
+        error: `Unsupported language: ${languageCandidate}`,
+      });
+      return;
+    }
+    const language: SupportedLanguage = languageParsed.data;
+
+    if (!Buffer.isBuffer(req.body) || req.body.length <= 44) {
+      res.status(400).json({
+        error: "Request body must be a non-empty audio/wav buffer",
+      });
+      return;
+    }
+
+    try {
+      const user = await User.findById(req.userId);
+      if (!user) {
+        res.status(404).json({ error: "User not found" });
+        return;
+      }
+
+      if (user.voiceId) {
+        await deleteSarvamVoiceIgnoringNotFound(user.voiceId);
+      }
+
+      const audioBuffer = req.body;
+      const created = await sarvam.voiceCloning.createVoice({
+        file: {
+          data: audioBuffer,
+          filename: `voice-${user._id.toString()}.wav`,
+          contentType: "audio/wav",
+          contentLength: audioBuffer.length,
+        },
+        name: `future-me-${user._id.toString()}`,
+        language,
+      });
+
+      const voiceId = created.data.voice_id;
+      const referenceText = created.data.reference_text ?? null;
+
+      user.voiceId = voiceId;
+      await user.save();
+
+      res.status(201).json({
+        voiceId,
+        referenceText,
+      });
+    } catch (err) {
+      sendSarvamError(res, err, "Failed to clone voice");
+    }
+  }
+);
+
+voiceRouter.post("/speak", async (req: Request, res: Response): Promise<void> => {
+  if (!isSarvamConfigured()) {
+    res.status(500).json({ error: "SARVAM_API_KEY is not configured" });
+    return;
+  }
+
+  const parsed = speakSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({
+      error: "Validation failed",
+      details: parsed.error.issues.map((issue) => ({
+        field: issue.path.join("."),
+        message: issue.message,
+      })),
+    });
+    return;
+  }
+
+  const { text, languageCode } = parsed.data;
+
+  try {
+    const user = await User.findById(req.userId);
+    if (!user) {
+      res.status(404).json({ error: "User not found" });
+      return;
+    }
+
+    if (!user.voiceId) {
+      res.status(400).json({
+        error: "No cloned voice found. Record and clone your voice first.",
+      });
+      return;
+    }
+
+    const requestPayload: SarvamAI.VoiceCloningRequest = {
+      voice_id: user.voiceId,
+      text,
+      ...(languageCode ? { language_code: languageCode } : {}),
+    };
+
+    const response = await sarvam.voiceCloning.convert(requestPayload);
+    const audioBase64 = response.audio_b64 || response.audio;
+
+    res.status(200).json({
+      audioBase64,
+      mimeType: "audio/wav",
+    });
+  } catch (err) {
+    sendSarvamError(res, err, "Failed to synthesize speech");
+  }
+});
+
+voiceRouter.delete("/", async (req: Request, res: Response): Promise<void> => {
+  try {
+    const user = await User.findById(req.userId);
+    if (!user) {
+      res.status(404).json({ error: "User not found" });
+      return;
+    }
+
+    if (user.voiceId) {
+      if (!isSarvamConfigured()) {
+        res.status(500).json({ error: "SARVAM_API_KEY is not configured" });
+        return;
+      }
+      await deleteSarvamVoiceIgnoringNotFound(user.voiceId);
+      user.voiceId = null;
+      await user.save();
+    }
+
+    res.status(200).json({ deleted: true });
+  } catch (err) {
+    sendSarvamError(res, err, "Failed to delete cloned voice");
+  }
+});
+

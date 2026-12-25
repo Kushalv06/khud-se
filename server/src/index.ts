@@ -3,12 +3,23 @@ import express, { type NextFunction, type Request, type Response } from "express
 import cors from "cors";
 import mongoose from "mongoose";
 import { authRouter } from "./routes/auth";
+import { voiceRouter } from "./routes/voice";
 
 const app = express();
 const port = Number(process.env.PORT) || 4000;
 const mongoUri = process.env.MONGODB_URI;
 
-app.use(cors());
+app.use(
+  cors({
+    origin: "http://localhost:5173",
+    allowedHeaders: [
+      "Content-Type",
+      "Authorization",
+      "x-voice-consent",
+      "x-voice-language",
+    ],
+  })
+);
 app.use(express.json());
 
 app.get("/api/health", (_req: Request, res: Response) => {
@@ -18,12 +29,23 @@ app.get("/api/health", (_req: Request, res: Response) => {
 });
 
 app.use("/api/auth", authRouter);
+app.use("/api/voice", voiceRouter);
 
 app.use((_req: Request, res: Response) => {
   res.status(404).json({ error: "Route not found" });
 });
 
 app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
+  if (
+    typeof err === "object" &&
+    err !== null &&
+    "type" in err &&
+    (err as { type?: unknown }).type === "entity.too.large"
+  ) {
+    res.status(413).json({ error: "Audio payload exceeds the 2MB limit" });
+    return;
+  }
+
   if (
     err instanceof SyntaxError &&
     typeof err === "object" &&
