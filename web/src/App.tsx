@@ -18,14 +18,8 @@ import {
 } from "./lib/wavEncoder";
 import { LiveSttCard } from "./components/LiveSttCard";
 import { DebateCard } from "./components/DebateCard";
-
-const LANGUAGE_OPTIONS = [
-  { code: "en-IN", label: "English (India)" },
-  { code: "hi-IN", label: "Hindi" },
-  { code: "kn-IN", label: "Kannada" },
-  { code: "ta-IN", label: "Tamil" },
-  { code: "te-IN", label: "Telugu" },
-] as const;
+import { GoalsCard } from "./components/GoalsCard";
+import { VOICE_LANGUAGE_OPTIONS } from "./lib/languages";
 
 const TELEPROMPTER_SCRIPTS: Partial<Record<string, string>> = {
   "en-IN":
@@ -70,6 +64,7 @@ export default function App() {
   const [user, setUser] = useState<UserProfile | null>(null);
   const [authLoading, setAuthLoading] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
+  const [goalsRefreshKey, setGoalsRefreshKey] = useState(0);
 
   // Card 2: Recorder & clone state
   const [cloneLang, setCloneLang] = useState<string>("en-IN");
@@ -587,7 +582,7 @@ export default function App() {
                 onChange={(e) => setCloneLang(e.target.value)}
                 className="rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-white outline-none focus:border-indigo-500 disabled:opacity-60"
               >
-                {LANGUAGE_OPTIONS.map((opt) => (
+                {VOICE_LANGUAGE_OPTIONS.map((opt) => (
                   <option key={opt.code} value={opt.code}>
                     {opt.label} ({opt.code})
                   </option>
@@ -782,7 +777,7 @@ export default function App() {
               onChange={(e) => setSpeakLang(e.target.value)}
               className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-white outline-none focus:border-indigo-500"
             >
-              {LANGUAGE_OPTIONS.map((opt) => (
+              {VOICE_LANGUAGE_OPTIONS.map((opt) => (
                 <option key={opt.code} value={opt.code}>
                   {opt.label} ({opt.code})
                 </option>
@@ -819,11 +814,21 @@ export default function App() {
       {/* Card 4: Live Streaming STT */}
       <LiveSttCard token={token} />
 
+      {/* Goals & Strictness */}
+      <GoalsCard
+        token={token}
+        user={user}
+        refreshKey={goalsRefreshKey}
+        onUserUpdate={(updatedUser) => setUser(updatedUser)}
+      />
+
       {/* Card 5: Live Voice Debate */}
       <DebateCard
         token={token}
         hasClonedVoice={Boolean(user?.voiceId)}
         defaultLang={user?.defaultLang}
+        strictnessLevel={user?.strictnessLevel ?? 3}
+        onVerdict={() => setGoalsRefreshKey((k) => k + 1)}
       />
     </main>
   );

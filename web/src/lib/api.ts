@@ -27,6 +27,58 @@ export interface SpeakResponse {
   mimeType: string;
 }
 
+export interface GoalItem {
+  id: string;
+  userId: string;
+  name: string;
+  targetAmount: number;
+  savedAmount: number;
+  isActive: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface GoalStats {
+  totalSaved: number;
+  totalCalls: number;
+  vaultedCount: number;
+  unlockedCount: number;
+}
+
+export interface GoalsResponse {
+  goals: GoalItem[];
+  activeGoal: GoalItem | null;
+  stats: GoalStats;
+  thresholds: Record<string, number>;
+}
+
+export interface DebateSessionItem {
+  id: string;
+  goalId: string | null;
+  item: string;
+  price: number;
+  strictnessLevel: number;
+  languageCode: string;
+  voiceMode: "clone" | "bulbul";
+  turns: Array<{
+    role: "user" | "assistant";
+    text: string;
+    languageCode?: string;
+    timestamp: string;
+  }>;
+  convictionScore: number;
+  excuseCategory: string;
+  verdict: "in_progress" | "unlocked" | "vaulted" | "abandoned";
+  vaultUntil: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface SessionsResponse {
+  sessions: DebateSessionItem[];
+  vaultItems: DebateSessionItem[];
+}
+
 export class ApiError extends Error {
   status: number;
 
@@ -108,6 +160,20 @@ export function fetchMe(token: string): Promise<{ user: UserProfile }> {
   return requestJson<{ user: UserProfile }>("/api/auth/me", { method: "GET" }, token);
 }
 
+export function updatePreferences(
+  token: string,
+  payload: { strictnessLevel?: number; defaultLang?: string }
+): Promise<{ user: UserProfile }> {
+  return requestJson<{ user: UserProfile }>(
+    "/api/auth/preferences",
+    {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    },
+    token
+  );
+}
+
 export async function cloneVoice(
   token: string,
   wavBlob: Blob,
@@ -153,3 +219,39 @@ export function deleteClonedVoice(token: string): Promise<{ deleted: boolean }> 
   );
 }
 
+export function fetchGoals(token: string): Promise<GoalsResponse> {
+  return requestJson<GoalsResponse>("/api/goals", { method: "GET" }, token);
+}
+
+export function createGoal(
+  token: string,
+  payload: { name: string; targetAmount: number; isActive?: boolean }
+): Promise<{ goal: GoalItem }> {
+  return requestJson<{ goal: GoalItem }>(
+    "/api/goals",
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+    },
+    token
+  );
+}
+
+export function updateGoal(
+  token: string,
+  id: string,
+  payload: { name?: string; targetAmount?: number; savedAmount?: number; isActive?: boolean }
+): Promise<{ goal: GoalItem }> {
+  return requestJson<{ goal: GoalItem }>(
+    `/api/goals/${encodeURIComponent(id)}`,
+    {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    },
+    token
+  );
+}
+
+export function fetchSessions(token: string): Promise<SessionsResponse> {
+  return requestJson<SessionsResponse>("/api/sessions", { method: "GET" }, token);
+}
