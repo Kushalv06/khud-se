@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Pcm16Downsampler } from "../lib/resample";
-import { PcmPlayer } from "../lib/pcmPlayer";
+import { PcmPlayer, type AiMood } from "../lib/pcmPlayer";
 
 const WS_DEBATE_URL = "ws://localhost:4000/ws/debate";
 
@@ -20,11 +20,14 @@ interface ChatEntry {
   turnId?: number;
   text: string;
   languageCode?: string;
+  mood?: AiMood;
   interrupted?: boolean;
 }
 
 type ServerDebateEvent =
   | { type: "vad"; state: "start" | "end" }
+  | { type: "duck"; active: boolean }
+  | { type: "ai_mood"; turnId: number; mood: AiMood }
   | { type: "user_partial"; text: string; languageCode?: string }
   | {
       type: "user_final";
@@ -281,6 +284,38 @@ export function DebateCard({
       switch (msg.type) {
         case "vad":
           setIsUserSpeaking(msg.state === "start");
+          break;
+        case "duck":
+          playerRef.current?.setDucked(msg.active);
+          break;
+        case "ai_mood":
+          if (msg.turnId <= blockedThroughTurnIdRef.current) {
+            break;
+          }
+          if (msg.turnId > highestAiTurnIdRef.current) {
+            highestAiTurnIdRef.current = msg.turnId;
+          }
+          playerRef.current?.setMood(msg.mood);
+          setMessages((prev) => {
+            const idx = prev.findIndex(
+              (entry) => entry.role === "assistant" && entry.turnId === msg.turnId
+            );
+            if (idx === -1) {
+              return [
+                ...prev,
+                {
+                  id: `ai-${msg.turnId}`,
+                  role: "assistant",
+                  turnId: msg.turnId,
+                  text: "",
+                  mood: msg.mood,
+                },
+              ];
+            }
+            const next = [...prev];
+            next[idx] = { ...next[idx], mood: msg.mood };
+            return next;
+          });
           break;
         case "user_partial":
           setUserPartial(msg.text);
@@ -685,6 +720,19 @@ export function DebateCard({
                     <span>
                       {entry.role === "user" ? "You" : "Future You"}
                     </span>
+                    {entry.mood && (
+                      <span
+                        className={`rounded px-1.5 py-0.5 font-mono text-[10px] ${
+                          entry.mood === "URGENT"
+                            ? "bg-rose-500/25 text-rose-200"
+                            : entry.mood === "SKEPTICAL"
+                              ? "bg-amber-500/25 text-amber-200"
+                              : "bg-slate-700/70 text-slate-200"
+                        }`}
+                      >
+                        {entry.mood}
+                      </span>
+                    )}
                     {entry.languageCode && (
                       <span className="font-mono">{entry.languageCode}</span>
                     )}
