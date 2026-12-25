@@ -6,7 +6,14 @@ const MOOD_GAIN: Record<AiMood, number> = {
   URGENT: 1.2,
 };
 
-const DUCK_GAIN = 0.15;
+const PRE_ROLL_SECONDS = 0.12;
+const PRE_ROLL_SAFETY_MS = 150;
+
+interface QueuedPcmChunk {
+  floatSamples: Float32Array<ArrayBuffer>;
+  sampleRate: number;
+  duration: number;
+}
 
 export class PcmPlayer {
   private readonly audioCtx: AudioContext;
@@ -14,9 +21,13 @@ export class PcmPlayer {
   private readonly activeSources = new Set<AudioBufferSourceNode>();
   private turnGain: GainNode | null = null;
   private baseGain = MOOD_GAIN.CALM;
-  private isDucked = false;
   private nextStartTime = 0;
   private carryByte: number | null = null;
+  private preRollQueue: QueuedPcmChunk[] = [];
+  private preRollDuration = 0;
+  private preRollTimer: number | null = null;
+  private turnPlaybackStarted = false;
+  private activeTurnId: number | null = null;
   private readonly onPlayingChange?: (isPlaying: boolean) => void;
 
   constructor(
@@ -40,7 +51,7 @@ export class PcmPlayer {
   private getOrCreateTurnGain(): GainNode {
     if (!this.turnGain) {
       const gain = this.audioCtx.createGain();
-      gain.gain.value = this.isDucked ? DUCK_GAIN : this.baseGain;
+      gain.gain.value = this.baseGain;
       gain.connect(this.compressor);
       this.turnGain = gain;
     }
@@ -58,22 +69,82 @@ export class PcmPlayer {
     param.linearRampToValueAtTime(target, now + durationSeconds);
   }
 
-  setMood(mood: AiMood): void {
-    this.baseGain = MOOD_GAIN[mood];
-    if (!this.isDucked) {
-      this.rampCurrentGain(this.baseGain, 0.04);
+  private clearPreRollTimer(): void {
+    if (this.preRollTimer !== null) {
+      window.clearTimeout(this.preRollTimer);
+      this.preRollTimer = null;
     }
   }
 
-  setDucked(ducked: boolean): void {
-    if (this.isDucked === ducked) {
+  private scheduleChunk(chunk: QueuedPcmChunk): void {
+    if (this.audioCtx.state === "closed") {
       return;
     }
-    this.isDucked = ducked;
-    this.rampCurrentGain(ducked ? DUCK_GAIN : this.baseGain, 0.035);
+
+    const buffer = this.audioCtx.createBuffer(
+      1,
+      chunk.floatSamples.length,
+      chunk.sampleRate
+    );
+    buffer.copyToChannel(chunk.floatSamples, 0);
+
+    const source = this.audioCtx.createBufferSource();
+    source.buffer = buffer;
+    source.connect(this.getOrCreateTurnGain());
+
+    const wasEmpty = this.activeSources.size === 0;
+    this.activeSources.add(source);
+    if (wasEmpty) {
+      this.onPlayingChange?.(true);
+    }
+
+    source.onended = () => {
+      source.disconnect();
+      this.activeSources.delete(source);
+      if (this.activeSources.size === 0 && this.preRollQueue.length === 0) {
+        // Keep turnPlaybackStarted true within the same turn so a brief jitter
+        // hiccup never forces the next chunk back into the 120ms pre-roll.
+        this.onPlayingChange?.(false);
+      }
+    };
+
+    const now = this.audioCtx.currentTime;
+    const startAt = this.nextStartTime > now ? this.nextStartTime : now + 0.04;
+    source.start(startAt);
+    this.nextStartTime = startAt + buffer.duration;
   }
 
-  enqueueBase64Pcm16(base64: string, sampleRate = 22050): void {
+  startTurn(turnId: number): void {
+    if (this.activeTurnId === turnId) {
+      return;
+    }
+    this.activeTurnId = turnId;
+    this.turnPlaybackStarted = false;
+    this.nextStartTime = 0;
+  }
+
+  flushPreRoll(): void {
+    this.clearPreRollTimer();
+    if (this.preRollQueue.length === 0) {
+      return;
+    }
+
+    this.turnPlaybackStarted = true;
+    const queued = this.preRollQueue;
+    this.preRollQueue = [];
+    this.preRollDuration = 0;
+
+    for (const chunk of queued) {
+      this.scheduleChunk(chunk);
+    }
+  }
+
+  setMood(mood: AiMood): void {
+    this.baseGain = MOOD_GAIN[mood];
+    this.rampCurrentGain(this.baseGain, 0.04);
+  }
+
+  enqueueBase64Pcm16(base64: string, sampleRate = 24000): void {
     if (this.audioCtx.state === "closed" || base64.length === 0) {
       return;
     }
@@ -109,50 +180,51 @@ export class PcmPlayer {
 
     const sampleCount = usableBytes / 2;
     const view = new DataView(pcmBytes.buffer);
-    const floatSamples = new Float32Array(sampleCount);
+    const floatSamples = new Float32Array(new ArrayBuffer(sampleCount * 4));
     for (let i = 0; i < sampleCount; i += 1) {
       floatSamples[i] = view.getInt16(i * 2, true) / 32768;
     }
 
-    const buffer = this.audioCtx.createBuffer(1, sampleCount, sampleRate);
-    buffer.copyToChannel(floatSamples, 0);
-
-    const source = this.audioCtx.createBufferSource();
-    source.buffer = buffer;
-    source.connect(this.getOrCreateTurnGain());
-
-    const wasEmpty = this.activeSources.size === 0;
-    this.activeSources.add(source);
-    if (wasEmpty) {
-      this.onPlayingChange?.(true);
-    }
-
-    source.onended = () => {
-      source.disconnect();
-      this.activeSources.delete(source);
-      if (this.activeSources.size === 0) {
-        this.onPlayingChange?.(false);
-      }
+    const chunk: QueuedPcmChunk = {
+      floatSamples,
+      sampleRate,
+      duration: sampleCount / sampleRate,
     };
 
-    const now = this.audioCtx.currentTime;
-    const startAt = this.nextStartTime > now ? this.nextStartTime : now + 0.02;
-    source.start(startAt);
-    this.nextStartTime = startAt + buffer.duration;
+    if (this.turnPlaybackStarted) {
+      this.scheduleChunk(chunk);
+      return;
+    }
+
+    this.preRollQueue.push(chunk);
+    this.preRollDuration += chunk.duration;
+
+    if (this.preRollDuration >= PRE_ROLL_SECONDS) {
+      this.flushPreRoll();
+    } else if (this.preRollTimer === null) {
+      // Safety flush ensures short utterances (< 120ms) never stay trapped in pre-roll.
+      this.preRollTimer = window.setTimeout(() => {
+        this.flushPreRoll();
+      }, PRE_ROLL_SAFETY_MS);
+    }
   }
 
   isPlaying(): boolean {
-    return this.activeSources.size > 0;
+    return this.activeSources.size > 0 || this.preRollQueue.length > 0;
   }
 
   stopImmediately(): void {
-    const wasPlaying = this.activeSources.size > 0;
+    const wasPlaying = this.activeSources.size > 0 || this.preRollQueue.length > 0;
     const sourcesToStop = Array.from(this.activeSources);
     const fadingGain = this.turnGain;
 
+    this.clearPreRollTimer();
+    this.preRollQueue = [];
+    this.preRollDuration = 0;
+    this.turnPlaybackStarted = false;
+    this.activeTurnId = null;
     this.activeSources.clear();
     this.turnGain = null;
-    this.isDucked = false;
     this.nextStartTime = 0;
     this.carryByte = null;
 
@@ -166,12 +238,12 @@ export class PcmPlayer {
     }
 
     if (fadingGain && this.audioCtx.state !== "closed") {
-      // Short 8ms fade-out prevents audible speaker pops when cutting audio mid-wave.
+      // Clean 18ms fade-out prevents both pops and harsh abrupt cutoffs on barge-in.
       const now = this.audioCtx.currentTime;
-      const stopAt = now + 0.01;
+      const stopAt = now + 0.022;
       fadingGain.gain.cancelScheduledValues(now);
       fadingGain.gain.setValueAtTime(fadingGain.gain.value, now);
-      fadingGain.gain.linearRampToValueAtTime(0.0001, now + 0.008);
+      fadingGain.gain.linearRampToValueAtTime(0.0001, now + 0.018);
 
       for (const source of sourcesToStop) {
         source.onended = null;
@@ -187,7 +259,7 @@ export class PcmPlayer {
           source.disconnect();
         }
         fadingGain.disconnect();
-      }, 25);
+      }, 45);
       return;
     }
 
