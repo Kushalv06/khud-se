@@ -1,0 +1,59 @@
+import "dotenv/config";
+import express, { type NextFunction, type Request, type Response } from "express";
+import cors from "cors";
+import mongoose from "mongoose";
+import { authRouter } from "./routes/auth";
+
+const app = express();
+const port = Number(process.env.PORT) || 4000;
+const mongoUri = process.env.MONGODB_URI;
+
+app.use(cors());
+app.use(express.json());
+
+app.get("/api/health", (_req: Request, res: Response) => {
+  const dbStatus =
+    mongoose.connection.readyState === 1 ? "connected" : "disconnected";
+  res.json({ ok: true, db: dbStatus });
+});
+
+app.use("/api/auth", authRouter);
+
+app.use((_req: Request, res: Response) => {
+  res.status(404).json({ error: "Route not found" });
+});
+
+app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
+  if (
+    err instanceof SyntaxError &&
+    typeof err === "object" &&
+    err !== null &&
+    "body" in err
+  ) {
+    res.status(400).json({ error: "Invalid JSON body" });
+    return;
+  }
+
+  console.error("Unhandled error:", err);
+  res.status(500).json({ error: "Internal server error" });
+});
+
+async function start(): Promise<void> {
+  if (mongoUri) {
+    try {
+      await mongoose.connect(mongoUri);
+      console.log("MongoDB connected");
+    } catch (err) {
+      console.error("MongoDB connection failed:", err);
+    }
+  } else {
+    console.warn("MONGODB_URI is not set; starting with database disconnected");
+  }
+
+  app.listen(port, () => {
+    console.log(`Server listening on http://localhost:${port}`);
+  });
+}
+
+void start();
+
