@@ -1,6 +1,7 @@
 export class PcmPlayer {
   private readonly audioCtx: AudioContext;
   private readonly activeSources = new Set<AudioBufferSourceNode>();
+  private turnGain: GainNode | null = null;
   private nextStartTime = 0;
   private carryByte: number | null = null;
   private readonly onPlayingChange?: (isPlaying: boolean) => void;
@@ -11,6 +12,16 @@ export class PcmPlayer {
   ) {
     this.audioCtx = audioCtx;
     this.onPlayingChange = onPlayingChange;
+  }
+
+  private getOrCreateTurnGain(): GainNode {
+    if (!this.turnGain) {
+      const gain = this.audioCtx.createGain();
+      gain.gain.value = 1;
+      gain.connect(this.audioCtx.destination);
+      this.turnGain = gain;
+    }
+    return this.turnGain;
   }
 
   enqueueBase64Pcm16(base64: string, sampleRate = 22050): void {
@@ -59,7 +70,7 @@ export class PcmPlayer {
 
     const source = this.audioCtx.createBufferSource();
     source.buffer = buffer;
-    source.connect(this.audioCtx.destination);
+    source.connect(this.getOrCreateTurnGain());
 
     const wasEmpty = this.activeSources.size === 0;
     this.activeSources.add(source);
@@ -87,7 +98,50 @@ export class PcmPlayer {
 
   stopImmediately(): void {
     const wasPlaying = this.activeSources.size > 0;
-    for (const source of this.activeSources) {
+    const sourcesToStop = Array.from(this.activeSources);
+    const fadingGain = this.turnGain;
+
+    this.activeSources.clear();
+    this.turnGain = null;
+    this.nextStartTime = 0;
+    this.carryByte = null;
+
+    if (wasPlaying) {
+      this.onPlayingChange?.(false);
+    }
+
+    if (sourcesToStop.length === 0) {
+      fadingGain?.disconnect();
+      return;
+    }
+
+    if (fadingGain && this.audioCtx.state !== "closed") {
+      // Short 8ms fade-out prevents audible speaker pops when cutting audio mid-wave.
+      const now = this.audioCtx.currentTime;
+      const stopAt = now + 0.01;
+      fadingGain.gain.cancelScheduledValues(now);
+      fadingGain.gain.setValueAtTime(fadingGain.gain.value, now);
+      fadingGain.gain.linearRampToValueAtTime(0.0001, now + 0.008);
+
+      for (const source of sourcesToStop) {
+        source.onended = null;
+        try {
+          source.stop(stopAt);
+        } catch {
+          // Ignore nodes that have already finished.
+        }
+      }
+
+      window.setTimeout(() => {
+        for (const source of sourcesToStop) {
+          source.disconnect();
+        }
+        fadingGain.disconnect();
+      }, 25);
+      return;
+    }
+
+    for (const source of sourcesToStop) {
       source.onended = null;
       try {
         source.stop();
@@ -96,13 +150,6 @@ export class PcmPlayer {
       }
       source.disconnect();
     }
-    this.activeSources.clear();
-    this.nextStartTime = 0;
-    this.carryByte = null;
-
-    if (wasPlaying) {
-      this.onPlayingChange?.(false);
-    }
+    fadingGain?.disconnect();
   }
 }
-
