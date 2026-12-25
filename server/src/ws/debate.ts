@@ -17,6 +17,9 @@ const MAX_AUDIO_CHUNK_BYTES = 8192;
 const MAX_PENDING_AUDIO_CHUNKS = 50;
 const MAX_HISTORY_MESSAGES = 20;
 const MIN_LANG_SWITCH_CONFIDENCE = 0.65;
+const STT_KEEPALIVE_INTERVAL_MS = 25_000;
+// 20ms of silent 16 kHz mono Int16 PCM (320 samples * 2 bytes = 640 bytes)
+const STT_SILENCE_KEEPALIVE_BASE64 = Buffer.alloc(640).toString("base64");
 
 const KEYTERMS = [
   "Swiggy",
@@ -106,6 +109,11 @@ const startCallSchema = z.object({
   voiceMode: z.enum(["clone", "bulbul"]),
 });
 
+const playbackStateSchema = z.object({
+  type: z.literal("playback_state"),
+  isPlaying: z.boolean(),
+});
+
 const flushSchema = z.object({
   type: z.literal("flush"),
 });
@@ -156,9 +164,20 @@ const sseChunkSchema = z
 type BrowserOutboundMessage =
   | { type: "vad"; state: "start" | "end" }
   | { type: "user_partial"; text: string; languageCode?: string }
-  | { type: "user_final"; text: string; languageCode?: string }
+  | {
+      type: "user_final";
+      text: string;
+      languageCode?: string;
+      confidence?: number;
+      timestamp: number;
+    }
   | { type: "ai_text_delta"; turnId: number; text: string }
-  | { type: "ai_text_done"; turnId: number; languageCode: string }
+  | {
+      type: "ai_text_done";
+      turnId: number;
+      languageCode: string;
+      timestamp: number;
+    }
   | {
       type: "ai_audio";
       turnId: number;
@@ -177,6 +196,7 @@ type TtsOutboundMessage =
             target_language_code: SupportedTtsLang;
             output_audio_codec: "linear16";
             speech_sample_rate: number;
+            enable_pretts: boolean;
           }
         | {
             language_code: BulbulLang;
@@ -196,6 +216,10 @@ function buildSttWsUrl(): string {
     ["mode", "codemix"],
     ["stream_type", "fast"],
     ["endpointing", "vad"],
+    ["threshold", "0.55"],
+    ["prefix_padding_ms", "300"],
+    ["silence_duration_ms", "650"],
+    ["min_speech_duration_ms", "250"],
     ["encoding", "linear16"],
     ["sample_rate", "16000"],
     ["keyterms", JSON.stringify(KEYTERMS)],
@@ -206,6 +230,10 @@ function buildSttWsUrl(): string {
     .join("&");
 
   return `${SARVAM_REALTIME_STT_URL}?${query}`;
+}
+
+function normalizeTranscriptText(raw?: string): string {
+  return (raw ?? "").replace(/\s+/g, " ").trim();
 }
 
 function extractToken(req: IncomingMessage): string | null {
@@ -280,6 +308,7 @@ function buildTtsConfig(
         target_language_code: lang,
         output_audio_codec: "linear16",
         speech_sample_rate: TTS_SAMPLE_RATE,
+        enable_pretts: true,
       },
     };
   }
@@ -305,7 +334,7 @@ function buildSystemPrompt(
 ): string {
   const langLabel = LANGUAGE_LABELS[lang];
   return [
-    `You are the future self of ${userName}, calling live to stop an impulse purchase of "${item}" priced at ₹${price}.`,
+    `You are the future self of ${userName}, calling live to help them decide honestly whether to buy "${item}" priced at ₹${price}.`,
     "Speak sharply, naturally, and conversationally, like a real phone call.",
     "Strictly keep every reply to 1 or 2 short sentences. No bullet points, no markdown, no emojis, no stage directions.",
     `Reply in ${langLabel} (${lang}).`,
@@ -377,6 +406,33 @@ async function handleConnection(
     return;
   }
 
+  // Attach listeners synchronously before any await so start_call sent on
+  // browser ws.onopen is never dropped during the MongoDB lookup.
+  const preReadyMessages: Array<{ raw: RawData; isBinary: boolean }> = [];
+  let closedBeforeReady = false;
+  let onMessageHandler: (raw: RawData, isBinary: boolean) => void = (
+    raw,
+    isBinary
+  ) => {
+    if (preReadyMessages.length < 60) {
+      preReadyMessages.push({ raw, isBinary });
+    }
+  };
+  let onCloseHandler: () => void = () => {
+    closedBeforeReady = true;
+    preReadyMessages.length = 0;
+  };
+
+  clientWs.on("message", (raw: RawData, isBinary: boolean) => {
+    onMessageHandler(raw, isBinary);
+  });
+  clientWs.on("close", () => {
+    onCloseHandler();
+  });
+  clientWs.on("error", () => {
+    onCloseHandler();
+  });
+
   let user: { name: string; voiceId: string | null; defaultLang: string } | null;
   try {
     user = await User.findById(userId)
@@ -402,7 +458,7 @@ async function handleConnection(
   }
 
   // If the client closed while we queried MongoDB, stop early.
-  if (clientWs.readyState !== WebSocket.OPEN) {
+  if (closedBeforeReady || clientWs.readyState !== WebSocket.OPEN) {
     return;
   }
 
@@ -420,6 +476,8 @@ async function handleConnection(
 
   let sttWs: WebSocket | null = null;
   let sttCloseTimer: ReturnType<typeof setTimeout> | null = null;
+  let keepAliveTimer: ReturnType<typeof setInterval> | null = null;
+  let lastAudioSentAt = Date.now();
   const pendingAudio: Buffer[] = [];
 
   let ttsWs: WebSocket | null = null;
@@ -431,11 +489,13 @@ async function handleConnection(
   let activeAbortController: AbortController | null = null;
   let llmStreamingForTurn = false;
   let waitingForTtsFinal = false;
+  let clientAudioPlaying = false;
+  let currentTurnText = "";
 
   const conversationHistory: ChatMessage[] = [];
 
   function isAssistantActive(): boolean {
-    return llmStreamingForTurn || waitingForTtsFinal;
+    return llmStreamingForTurn || waitingForTtsFinal || clientAudioPlaying;
   }
 
   function pushHistory(message: ChatMessage): void {
@@ -598,6 +658,15 @@ async function handleConnection(
       return;
     }
 
+    const spokenPrefix = normalizeTranscriptText(currentTurnText);
+    if (spokenPrefix.length > 0) {
+      pushHistory({
+        role: "assistant",
+        content: `${spokenPrefix} [interrupted by user]`,
+      });
+    }
+    currentTurnText = "";
+
     if (activeAbortController) {
       activeAbortController.abort();
       activeAbortController = null;
@@ -605,6 +674,7 @@ async function handleConnection(
 
     llmStreamingForTurn = false;
     waitingForTtsFinal = false;
+    clientAudioPlaying = false;
     turnCounter += 1;
     activeTurnId = null;
 
@@ -635,6 +705,7 @@ async function handleConnection(
     llmStreamingForTurn = true;
     waitingForTtsFinal = true;
     ttsReceivedTextForTurn = false;
+    currentTurnText = "";
 
     const turnLang = currentLang;
     if (!ttsWs) {
@@ -654,7 +725,7 @@ async function handleConnection(
     if (isOpeningTurn) {
       messages.push({
         role: "user",
-        content: `Call just started. I am about to buy "${item}" for ₹${price}. Open the debate immediately and challenge why I need this right now.`,
+        content: `Call just started. I am about to buy "${item}" for ₹${price}. Open the call directly and challenge why I need this right now.`,
       });
     }
 
@@ -730,6 +801,7 @@ async function handleConnection(
           }
 
           fullReply += delta;
+          currentTurnText = fullReply;
           sentenceBuffer += delta;
 
           sendJsonToBrowser(clientWs, {
@@ -766,7 +838,8 @@ async function handleConnection(
         waitingForTtsFinal = false;
       }
 
-      const cleanedReply = fullReply.trim();
+      const cleanedReply = normalizeTranscriptText(fullReply);
+      currentTurnText = "";
       if (cleanedReply.length > 0) {
         pushHistory({ role: "assistant", content: cleanedReply });
       }
@@ -775,6 +848,7 @@ async function handleConnection(
         type: "ai_text_done",
         turnId: myTurnId,
         languageCode: turnLang,
+        timestamp: Date.now(),
       });
     } catch (err) {
       if (abortController.signal.aborted || tornDown) {
@@ -797,6 +871,7 @@ async function handleConnection(
       return;
     }
 
+    lastAudioSentAt = Date.now();
     for (let offset = 0; offset < buffer.length; offset += MAX_AUDIO_CHUNK_BYTES) {
       const end = Math.min(offset + MAX_AUDIO_CHUNK_BYTES, buffer.length);
       const chunk = buffer.subarray(offset, end);
@@ -826,6 +901,25 @@ async function handleConnection(
         closeSocketQuietly(socket, 1000, "Replaced");
         return;
       }
+      lastAudioSentAt = Date.now();
+      if (keepAliveTimer !== null) {
+        clearInterval(keepAliveTimer);
+      }
+      keepAliveTimer = setInterval(() => {
+        if (tornDown || !sttWs || sttWs.readyState !== WebSocket.OPEN) {
+          return;
+        }
+        if (Date.now() - lastAudioSentAt >= STT_KEEPALIVE_INTERVAL_MS) {
+          lastAudioSentAt = Date.now();
+          sttWs.send(
+            JSON.stringify({
+              event: "audio_input",
+              audio: STT_SILENCE_KEEPALIVE_BASE64,
+            })
+          );
+        }
+      }, STT_KEEPALIVE_INTERVAL_MS);
+
       while (pendingAudio.length > 0) {
         const next = pendingAudio.shift();
         if (next) {
@@ -863,12 +957,12 @@ async function handleConnection(
         case "transcript.partial":
           sendJsonToBrowser(clientWs, {
             type: "user_partial",
-            text: evt.text ?? "",
+            text: normalizeTranscriptText(evt.text),
             ...(evt.language ? { languageCode: evt.language } : {}),
           });
           break;
         case "transcript.final": {
-          const cleaned = (evt.text ?? "").trim();
+          const cleaned = normalizeTranscriptText(evt.text);
           if (cleaned.length === 0) {
             break;
           }
@@ -888,6 +982,8 @@ async function handleConnection(
             type: "user_final",
             text: cleaned,
             ...(evt.language ? { languageCode: evt.language } : {}),
+            ...(typeof confidence === "number" ? { confidence } : {}),
+            timestamp: Date.now(),
           });
 
           pushHistory({ role: "user", content: cleaned });
@@ -947,7 +1043,14 @@ async function handleConnection(
     }
     llmStreamingForTurn = false;
     waitingForTtsFinal = false;
+    clientAudioPlaying = false;
+    currentTurnText = "";
     activeTurnId = null;
+
+    if (keepAliveTimer !== null) {
+      clearInterval(keepAliveTimer);
+      keepAliveTimer = null;
+    }
 
     if (sttWs) {
       const socket = sttWs;
@@ -973,7 +1076,7 @@ async function handleConnection(
     }
   }
 
-  clientWs.on("message", (raw: RawData, isBinary: boolean) => {
+  function handleClientMessage(raw: RawData, isBinary: boolean): void {
     if (isBinary) {
       if (!callStarted) {
         return;
@@ -1008,9 +1111,12 @@ async function handleConnection(
     if (!callStarted) {
       const startParsed = startCallSchema.safeParse(parsedJson);
       if (!startParsed.success) {
+        const detail = startParsed.error.issues
+          .map((issue) => `${issue.path.join(".") || "payload"}: ${issue.message}`)
+          .join("; ");
         sendJsonToBrowser(clientWs, {
           type: "error",
-          message: "Expected valid start_call control message",
+          message: `Expected valid start_call control message (${detail})`,
         });
         return;
       }
@@ -1033,6 +1139,12 @@ async function handleConnection(
       return;
     }
 
+    const playbackParsed = playbackStateSchema.safeParse(parsedJson);
+    if (playbackParsed.success) {
+      clientAudioPlaying = playbackParsed.data.isPlaying;
+      return;
+    }
+
     const flushParsed = flushSchema.safeParse(parsedJson);
     if (flushParsed.success) {
       if (sttWs && sttWs.readyState === WebSocket.OPEN) {
@@ -1045,13 +1157,16 @@ async function handleConnection(
       type: "error",
       message: "Unsupported control message",
     });
-  });
+  }
 
-  clientWs.on("close", () => {
-    teardown();
-  });
+  onMessageHandler = handleClientMessage;
+  onCloseHandler = teardown;
 
-  clientWs.on("error", () => {
-    teardown();
-  });
+  // Replay start_call (and any early PCM frames) received during MongoDB lookup.
+  while (preReadyMessages.length > 0 && !tornDown) {
+    const queued = preReadyMessages.shift();
+    if (queued) {
+      handleClientMessage(queued.raw, queued.isBinary);
+    }
+  }
 }
