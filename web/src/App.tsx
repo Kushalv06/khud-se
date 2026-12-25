@@ -12,6 +12,7 @@ import {
 } from "./lib/api";
 import { encodeWavFromPcm16 } from "./lib/wavEncoder";
 import { LiveSttCard } from "./components/LiveSttCard";
+import { DebateCard } from "./components/DebateCard";
 
 const LANGUAGE_OPTIONS = [
   { code: "en-IN", label: "English (India)" },
@@ -692,6 +693,13 @@ export default function App() {
 
       {/* Card 4: Live Streaming STT */}
       <LiveSttCard token={token} />
+
+      {/* Card 5: Live Voice Debate */}
+      <DebateCard
+        token={token}
+        hasClonedVoice={Boolean(user?.voiceId)}
+        defaultLang={user?.defaultLang}
+      />
     </main>
   );
 }

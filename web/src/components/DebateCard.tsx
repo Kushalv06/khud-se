@@ -1,0 +1,683 @@
+import { useEffect, useRef, useState } from "react";
+import { Pcm16Downsampler } from "../lib/resample";
+import { PcmPlayer } from "../lib/pcmPlayer";
+
+const WS_DEBATE_URL = "ws://localhost:4000/ws/debate";
+
+const DEBATE_LANGUAGES = [
+  { code: "en-IN", label: "English (India)" },
+  { code: "hi-IN", label: "Hindi" },
+  { code: "kn-IN", label: "Kannada" },
+  { code: "ta-IN", label: "Tamil" },
+  { code: "te-IN", label: "Telugu" },
+] as const;
+
+type VoiceMode = "clone" | "bulbul";
+
+interface ChatEntry {
+  id: string;
+  role: "user" | "assistant";
+  turnId?: number;
+  text: string;
+  languageCode?: string;
+  interrupted?: boolean;
+}
+
+type ServerDebateEvent =
+  | { type: "vad"; state: "start" | "end" }
+  | { type: "user_partial"; text: string; languageCode?: string }
+  | { type: "user_final"; text: string; languageCode?: string }
+  | { type: "ai_text_delta"; turnId: number; text: string }
+  | { type: "ai_text_done"; turnId: number; languageCode: string }
+  | {
+      type: "ai_audio";
+      turnId: number;
+      audioBase64: string;
+      sampleRate: number;
+    }
+  | { type: "interrupt" }
+  | { type: "error"; message: string };
+
+interface DebateCardProps {
+  token: string | null;
+  hasClonedVoice: boolean;
+  defaultLang?: string;
+}
+
+function getErrorMessage(err: unknown): string {
+  if (err instanceof Error) {
+    return err.message;
+  }
+  return "Live voice call error";
+}
+
+export function DebateCard({
+  token,
+  hasClonedVoice,
+  defaultLang,
+}: DebateCardProps) {
+  const [item, setItem] = useState("Swiggy Late-Night Biryani");
+  const [price, setPrice] = useState("480");
+  const [startLang, setStartLang] = useState(defaultLang ?? "en-IN");
+  const [voiceMode, setVoiceMode] = useState<VoiceMode>(
+    hasClonedVoice ? "clone" : "bulbul"
+  );
+
+  const [callStatus, setCallStatus] = useState<
+    "idle" | "connecting" | "live" | "stopping"
+  >("idle");
+  const [isUserSpeaking, setIsUserSpeaking] = useState(false);
+  const [isAiPlaying, setIsAiPlaying] = useState(false);
+  const [isAiGenerating, setIsAiGenerating] = useState(false);
+  const [activeLang, setActiveLang] = useState(defaultLang ?? "en-IN");
+  const [messages, setMessages] = useState<ChatEntry[]>([]);
+  const [userPartial, setUserPartial] = useState("");
+  const [error, setError] = useState<string | null>(null);
+
+  const wsRef = useRef<WebSocket | null>(null);
+  const captureCtxRef = useRef<AudioContext | null>(null);
+  const playbackCtxRef = useRef<AudioContext | null>(null);
+  const playerRef = useRef<PcmPlayer | null>(null);
+  const streamRef = useRef<MediaStream | null>(null);
+  const sourceNodeRef = useRef<MediaStreamAudioSourceNode | null>(null);
+  const workletNodeRef = useRef<AudioWorkletNode | null>(null);
+  const silentGainRef = useRef<GainNode | null>(null);
+  const downsamplerRef = useRef<Pcm16Downsampler | null>(null);
+  const stoppingRef = useRef(false);
+  const callStartedRef = useRef(false);
+  const blockedThroughTurnIdRef = useRef(0);
+  const highestAiTurnIdRef = useRef(0);
+  const transcriptEndRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    transcriptEndRef.current?.scrollIntoView({ behavior: "smooth" });
+  }, [messages, userPartial]);
+
+  async function releaseResources(waitForFlush: boolean) {
+    playerRef.current?.stopImmediately();
+
+    const workletNode = workletNodeRef.current;
+    const sourceNode = sourceNodeRef.current;
+    const silentGain = silentGainRef.current;
+    const stream = streamRef.current;
+    const captureCtx = captureCtxRef.current;
+    const playbackCtx = playbackCtxRef.current;
+    const ws = wsRef.current;
+
+    if (workletNode) {
+      if (waitForFlush) {
+        workletNode.port.postMessage("flush");
+        await new Promise((resolve) => window.setTimeout(resolve, 50));
+      }
+      workletNode.port.onmessage = null;
+    }
+
+    if (ws && waitForFlush && ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify({ type: "flush" }));
+      await new Promise((resolve) => window.setTimeout(resolve, 100));
+    }
+
+    if (ws) {
+      ws.onopen = null;
+      ws.onmessage = null;
+      ws.onerror = null;
+      ws.onclose = null;
+      if (
+        ws.readyState === WebSocket.OPEN ||
+        ws.readyState === WebSocket.CONNECTING
+      ) {
+        ws.close(1000, "Call ended");
+      }
+    }
+
+    sourceNode?.disconnect();
+    workletNode?.disconnect();
+    silentGain?.disconnect();
+    stream?.getTracks().forEach((track) => track.stop());
+
+    if (captureCtx && captureCtx.state !== "closed") {
+      await captureCtx.close();
+    }
+    if (playbackCtx && playbackCtx.state !== "closed") {
+      await playbackCtx.close();
+    }
+
+    wsRef.current = null;
+    captureCtxRef.current = null;
+    playbackCtxRef.current = null;
+    playerRef.current = null;
+    streamRef.current = null;
+    sourceNodeRef.current = null;
+    workletNodeRef.current = null;
+    silentGainRef.current = null;
+    downsamplerRef.current = null;
+    callStartedRef.current = false;
+  }
+
+  useEffect(() => {
+    return () => {
+      void releaseResources(false);
+    };
+  }, []);
+
+  async function handleEndCall() {
+    if (stoppingRef.current || callStatus === "idle") {
+      return;
+    }
+    stoppingRef.current = true;
+    setCallStatus("stopping");
+
+    try {
+      await releaseResources(true);
+    } finally {
+      setIsUserSpeaking(false);
+      setIsAiPlaying(false);
+      setIsAiGenerating(false);
+      setUserPartial("");
+      setCallStatus("idle");
+      stoppingRef.current = false;
+    }
+  }
+
+  async function handleStartCall() {
+    if (!token || callStatus !== "idle") {
+      return;
+    }
+
+    // User gesture rule: create/resume AudioContexts and request mic on line 1.
+    const captureCtx = new AudioContext({ sampleRate: 16000 });
+    const playbackCtx = new AudioContext({ sampleRate: 22050 });
+    const captureResumePromise = captureCtx.resume();
+    const playbackResumePromise = playbackCtx.resume();
+    const streamPromise = navigator.mediaDevices.getUserMedia({
+      audio: {
+        echoCancellation: true,
+        noiseSuppression: true,
+        autoGainControl: true,
+      },
+    });
+
+    const parsedPrice = Number(price);
+    const safePrice = Number.isFinite(parsedPrice) && parsedPrice >= 0 ? parsedPrice : 0;
+    const trimmedItem = item.trim() || "Impulse Purchase";
+    const effectiveVoiceMode: VoiceMode =
+      voiceMode === "clone" && hasClonedVoice ? "clone" : "bulbul";
+
+    setError(null);
+    setMessages([]);
+    setUserPartial("");
+    setIsUserSpeaking(false);
+    setIsAiPlaying(false);
+    setIsAiGenerating(false);
+    setActiveLang(startLang);
+    setCallStatus("connecting");
+
+    blockedThroughTurnIdRef.current = 0;
+    highestAiTurnIdRef.current = 0;
+    captureCtxRef.current = captureCtx;
+    playbackCtxRef.current = playbackCtx;
+    playerRef.current = new PcmPlayer(playbackCtx, (playing) => {
+      setIsAiPlaying(playing);
+    });
+    downsamplerRef.current = new Pcm16Downsampler(captureCtx.sampleRate);
+
+    const ws = new WebSocket(`${WS_DEBATE_URL}?token=${encodeURIComponent(token)}`);
+    ws.binaryType = "arraybuffer";
+    wsRef.current = ws;
+
+    ws.onopen = () => {
+      if (stoppingRef.current || wsRef.current !== ws) {
+        return;
+      }
+      ws.send(
+        JSON.stringify({
+          type: "start_call",
+          item: trimmedItem,
+          price: safePrice,
+          languageCode: startLang,
+          voiceMode: effectiveVoiceMode,
+        })
+      );
+      callStartedRef.current = true;
+      setCallStatus("live");
+    };
+
+    ws.onmessage = (event: MessageEvent<string>) => {
+      if (typeof event.data !== "string") {
+        return;
+      }
+
+      let msg: ServerDebateEvent;
+      try {
+        msg = JSON.parse(event.data) as ServerDebateEvent;
+      } catch {
+        return;
+      }
+
+      switch (msg.type) {
+        case "vad":
+          setIsUserSpeaking(msg.state === "start");
+          break;
+        case "user_partial":
+          setUserPartial(msg.text);
+          break;
+        case "user_final": {
+          const cleaned = msg.text.trim();
+          setUserPartial("");
+          if (msg.languageCode) {
+            setActiveLang(msg.languageCode);
+          }
+          if (cleaned.length > 0) {
+            setMessages((prev) => [
+              ...prev,
+              {
+                id: `user-${Date.now()}-${prev.length}`,
+                role: "user",
+                text: cleaned,
+                languageCode: msg.languageCode,
+              },
+            ]);
+          }
+          break;
+        }
+        case "ai_text_delta":
+          if (msg.turnId <= blockedThroughTurnIdRef.current) {
+            break;
+          }
+          if (msg.turnId > highestAiTurnIdRef.current) {
+            highestAiTurnIdRef.current = msg.turnId;
+          }
+          setIsAiGenerating(true);
+          setMessages((prev) => {
+            const idx = prev.findIndex(
+              (entry) => entry.role === "assistant" && entry.turnId === msg.turnId
+            );
+            if (idx === -1) {
+              return [
+                ...prev,
+                {
+                  id: `ai-${msg.turnId}`,
+                  role: "assistant",
+                  turnId: msg.turnId,
+                  text: msg.text,
+                },
+              ];
+            }
+            const next = [...prev];
+            next[idx] = { ...next[idx], text: next[idx].text + msg.text };
+            return next;
+          });
+          break;
+        case "ai_text_done":
+          if (msg.turnId <= blockedThroughTurnIdRef.current) {
+            break;
+          }
+          setIsAiGenerating(false);
+          setActiveLang(msg.languageCode);
+          setMessages((prev) =>
+            prev.map((entry) =>
+              entry.role === "assistant" && entry.turnId === msg.turnId
+                ? { ...entry, languageCode: msg.languageCode }
+                : entry
+            )
+          );
+          break;
+        case "ai_audio":
+          if (msg.turnId <= blockedThroughTurnIdRef.current) {
+            break;
+          }
+          if (msg.turnId > highestAiTurnIdRef.current) {
+            highestAiTurnIdRef.current = msg.turnId;
+          }
+          playerRef.current?.enqueueBase64Pcm16(
+            msg.audioBase64,
+            msg.sampleRate || 22050
+          );
+          break;
+        case "interrupt":
+          blockedThroughTurnIdRef.current = highestAiTurnIdRef.current;
+          setIsAiGenerating(false);
+          playerRef.current?.stopImmediately();
+          setMessages((prev) =>
+            prev.map((entry) =>
+              entry.role === "assistant" &&
+              entry.turnId === highestAiTurnIdRef.current
+                ? { ...entry, interrupted: true }
+                : entry
+            )
+          );
+          break;
+        case "error":
+          setError(msg.message);
+          break;
+        default:
+          break;
+      }
+    };
+
+    ws.onerror = () => {
+      if (!stoppingRef.current) {
+        setError("WebSocket connection error on /ws/debate");
+      }
+    };
+
+    ws.onclose = (event) => {
+      if (stoppingRef.current) {
+        return;
+      }
+      if (event.code === 4001) {
+        setError("WebSocket authentication failed. Please log in again.");
+      }
+      void releaseResources(false).then(() => {
+        setIsUserSpeaking(false);
+        setIsAiPlaying(false);
+        setIsAiGenerating(false);
+        setUserPartial("");
+        setCallStatus("idle");
+      });
+    };
+
+    try {
+      const [, , stream] = await Promise.all([
+        captureResumePromise,
+        playbackResumePromise,
+        streamPromise,
+        captureCtx.audioWorklet.addModule("/pcm-processor.js"),
+      ]);
+
+      if (stoppingRef.current || wsRef.current !== ws) {
+        stream.getTracks().forEach((track) => track.stop());
+        if (captureCtx.state !== "closed") {
+          await captureCtx.close();
+        }
+        if (playbackCtx.state !== "closed") {
+          await playbackCtx.close();
+        }
+        return;
+      }
+
+      streamRef.current = stream;
+
+      const sourceNode = captureCtx.createMediaStreamSource(stream);
+      const workletNode = new AudioWorkletNode(captureCtx, "pcm-processor");
+      const silentGain = captureCtx.createGain();
+      silentGain.gain.value = 0;
+
+      workletNode.port.onmessage = (event: MessageEvent<ArrayBuffer>) => {
+        if (!(event.data instanceof ArrayBuffer)) {
+          return;
+        }
+        const activeWs = wsRef.current;
+        if (
+          !activeWs ||
+          !callStartedRef.current ||
+          activeWs.readyState !== WebSocket.OPEN
+        ) {
+          return;
+        }
+
+        const rawSamples = new Int16Array(event.data);
+        const downsampler = downsamplerRef.current;
+        const pcm16 = downsampler ? downsampler.process(rawSamples) : rawSamples;
+        if (pcm16.length === 0) {
+          return;
+        }
+
+        const payload: ArrayBuffer =
+          pcm16.buffer instanceof ArrayBuffer &&
+          pcm16.byteOffset === 0 &&
+          pcm16.byteLength === pcm16.buffer.byteLength
+            ? pcm16.buffer
+            : pcm16.slice().buffer;
+        activeWs.send(payload);
+      };
+
+      sourceNode.connect(workletNode);
+      workletNode.connect(silentGain);
+      silentGain.connect(captureCtx.destination);
+
+      sourceNodeRef.current = sourceNode;
+      workletNodeRef.current = workletNode;
+      silentGainRef.current = silentGain;
+    } catch (err) {
+      await releaseResources(false);
+      setIsUserSpeaking(false);
+      setIsAiPlaying(false);
+      setIsAiGenerating(false);
+      setCallStatus("idle");
+      setError(`Could not start Convince Yourself call: ${getErrorMessage(err)}`);
+    }
+  }
+
+  const isActive = callStatus === "connecting" || callStatus === "live";
+  const isAiSpeaking = isAiPlaying || isAiGenerating;
+
+  const statusLabel = !isActive
+    ? "Call idle"
+    : isAiSpeaking
+      ? "Future You is speaking"
+      : isUserSpeaking
+        ? "You are speaking"
+        : "Listening";
+
+  const statusBadgeClass = !isActive
+    ? "bg-slate-800 text-slate-400"
+    : isAiSpeaking
+      ? "bg-indigo-500/20 text-indigo-300"
+      : isUserSpeaking
+        ? "bg-emerald-500/20 text-emerald-300"
+        : "bg-sky-500/20 text-sky-300";
+
+  const statusDotClass = !isActive
+    ? "bg-slate-500"
+    : isAiSpeaking
+      ? "scale-110 bg-indigo-400 animate-pulse motion-reduce:animate-none"
+      : isUserSpeaking
+        ? "scale-110 bg-emerald-400 animate-pulse motion-reduce:animate-none"
+        : "bg-sky-400";
+
+  return (
+    <section className="rounded-2xl border border-slate-800 bg-slate-900/70 p-6 space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h2 className="text-lg font-semibold text-white">
+          5. Convince Yourself (Full-Duplex Voice Call)
+        </h2>
+        <div className="flex items-center gap-2">
+          <span className="rounded-md bg-slate-800 px-2 py-1 font-mono text-[11px] text-slate-200">
+            {activeLang}
+          </span>
+          <span
+            className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium transition-opacity duration-200 ${statusBadgeClass}`}
+          >
+            <span
+              className={`h-2 w-2 rounded-full transition-transform duration-200 ${statusDotClass}`}
+            />
+            {statusLabel}
+          </span>
+        </div>
+      </div>
+
+      <p className="text-sm text-slate-400">
+        Full-duplex call: <span className="font-mono text-slate-200">saaras:v4</span>{" "}
+        codemix STT into{" "}
+        <span className="font-mono text-slate-200">sarvam-105b-conversations</span>{" "}
+        and gapless 22050 Hz streaming TTS with barge-in and mid-call language
+        switching.
+      </p>
+
+      <div className="grid gap-3 sm:grid-cols-2">
+        <label className="block space-y-1 text-sm">
+          <span className="text-slate-300">Mock Item Name</span>
+          <input
+            type="text"
+            disabled={isActive}
+            value={item}
+            onChange={(e) => setItem(e.target.value)}
+            placeholder="Swiggy Late-Night Biryani"
+            className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-white outline-none focus:border-indigo-500 disabled:opacity-60"
+          />
+        </label>
+
+        <label className="block space-y-1 text-sm">
+          <span className="text-slate-300">Price (₹)</span>
+          <input
+            type="number"
+            min={0}
+            disabled={isActive}
+            value={price}
+            onChange={(e) => setPrice(e.target.value)}
+            className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-white outline-none focus:border-indigo-500 disabled:opacity-60"
+          />
+        </label>
+
+        <label className="block space-y-1 text-sm">
+          <span className="text-slate-300">Starting Language</span>
+          <select
+            disabled={isActive}
+            value={startLang}
+            onChange={(e) => {
+              setStartLang(e.target.value);
+              setActiveLang(e.target.value);
+            }}
+            className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-white outline-none focus:border-indigo-500 disabled:opacity-60"
+          >
+            {DEBATE_LANGUAGES.map((opt) => (
+              <option key={opt.code} value={opt.code}>
+                {opt.label} ({opt.code})
+              </option>
+            ))}
+          </select>
+        </label>
+
+        <div className="space-y-1 text-sm">
+          <span className="block text-slate-300">Voice</span>
+          <div className="grid grid-cols-2 gap-1 rounded-lg bg-slate-950 p-1 text-xs font-medium">
+            <button
+              type="button"
+              disabled={isActive}
+              onClick={() => setVoiceMode("clone")}
+              className={`rounded-md px-2 py-2 transition-opacity duration-200 disabled:opacity-60 ${
+                voiceMode === "clone"
+                  ? "bg-indigo-600 text-white"
+                  : "text-slate-400 hover:text-white"
+              }`}
+            >
+              My Cloned Voice
+            </button>
+            <button
+              type="button"
+              disabled={isActive}
+              onClick={() => setVoiceMode("bulbul")}
+              className={`rounded-md px-2 py-2 transition-opacity duration-200 disabled:opacity-60 ${
+                voiceMode === "bulbul"
+                  ? "bg-indigo-600 text-white"
+                  : "text-slate-400 hover:text-white"
+              }`}
+            >
+              Sarvam Bulbul v4 Flash
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {voiceMode === "clone" && !hasClonedVoice && (
+        <p className="text-xs text-amber-300/90">
+          No cloned voice saved yet. The server will automatically fall back to
+          Sarvam Bulbul v4 Flash.
+        </p>
+      )}
+
+      {error && (
+        <div className="rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-sm text-rose-300">
+          {error}
+        </div>
+      )}
+
+      <div className="flex flex-wrap items-center gap-3">
+        {!isActive ? (
+          <button
+            type="button"
+            disabled={!token || callStatus === "stopping"}
+            onClick={handleStartCall}
+            className="rounded-lg bg-emerald-600 px-4 py-2 text-sm font-medium text-white hover:bg-emerald-500 disabled:opacity-50"
+          >
+            {callStatus === "stopping" ? "Ending..." : "Start Live Call"}
+          </button>
+        ) : (
+          <button
+            type="button"
+            onClick={handleEndCall}
+            className="rounded-lg bg-rose-600 px-4 py-2 text-sm font-medium text-white hover:bg-rose-500"
+          >
+            {callStatus === "connecting" ? "Cancel Call" : "End Call"}
+          </button>
+        )}
+
+        <button
+          type="button"
+          disabled={isActive || (messages.length === 0 && userPartial.length === 0)}
+          onClick={() => {
+            setMessages([]);
+            setUserPartial("");
+            setError(null);
+          }}
+          className="rounded-lg border border-slate-700 px-4 py-2 text-sm font-medium text-slate-200 hover:bg-slate-800 disabled:opacity-50"
+        >
+          Clear Call Log
+        </button>
+      </div>
+
+      <div className="max-h-72 min-h-40 space-y-3 overflow-y-auto rounded-xl bg-slate-950/70 p-4">
+        {messages.length === 0 && userPartial.length === 0 ? (
+          <p className="text-sm text-slate-500">
+            {token
+              ? "Click Start Live Call. Future You will speak first and challenge your purchase."
+              : "Sign in on Card 1 to start a Convince Yourself call."}
+          </p>
+        ) : (
+          <>
+            {messages.map((entry) => (
+              <div
+                key={entry.id}
+                className={`flex ${
+                  entry.role === "user" ? "justify-end" : "justify-start"
+                }`}
+              >
+                <div
+                  className={`max-w-[85%] rounded-xl px-3.5 py-2 text-sm ${
+                    entry.role === "user"
+                      ? "bg-emerald-600/20 text-emerald-100"
+                      : "bg-indigo-600/20 text-indigo-100"
+                  }`}
+                >
+                  <div className="mb-1 flex items-center gap-2 text-[10px] uppercase tracking-wide opacity-75">
+                    <span>
+                      {entry.role === "user" ? "You" : "Future You"}
+                    </span>
+                    {entry.languageCode && (
+                      <span className="font-mono">{entry.languageCode}</span>
+                    )}
+                    {entry.interrupted && (
+                      <span className="text-amber-300">(interrupted)</span>
+                    )}
+                  </div>
+                  <p>{entry.text}</p>
+                </div>
+              </div>
+            ))}
+
+            {userPartial.length > 0 && (
+              <div className="flex justify-end opacity-80 transition-opacity duration-200">
+                <div className="max-w-[85%] rounded-xl bg-sky-500/15 px-3.5 py-2 text-sm italic text-sky-200">
+                  {userPartial}
+                </div>
+              </div>
+            )}
+            <div ref={transcriptEndRef} />
+          </>
+        )}
+      </div>
+    </section>
+  );
+}
+
