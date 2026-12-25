@@ -10,7 +10,11 @@ import {
   speakInVoice,
   type UserProfile,
 } from "./lib/api";
-import { encodeWavFromPcm16 } from "./lib/wavEncoder";
+import {
+  analyzePcm16Quality,
+  encodeWavFromPcm16,
+  type AudioQualityReport,
+} from "./lib/wavEncoder";
 import { LiveSttCard } from "./components/LiveSttCard";
 import { DebateCard } from "./components/DebateCard";
 
@@ -68,6 +72,7 @@ export default function App() {
   const [voiceLoading, setVoiceLoading] = useState(false);
   const [voiceError, setVoiceError] = useState<string | null>(null);
   const [voiceNotice, setVoiceNotice] = useState<string | null>(null);
+  const [audioQuality, setAudioQuality] = useState<AudioQualityReport | null>(null);
 
   // Card 3: Speak state
   const [speakText, setSpeakText] = useState(
@@ -202,6 +207,7 @@ export default function App() {
     setVoiceNotice(null);
     setRecordedBlob(null);
     setRecordedUrl(null);
+    setAudioQuality(null);
     setRecordingSeconds(0);
     chunksRef.current = [];
     audioCtxRef.current = audioCtx;
@@ -288,9 +294,11 @@ export default function App() {
     streamRef.current = null;
     audioCtxRef.current = null;
 
+    const quality = analyzePcm16Quality(chunksRef.current, sampleRate);
     const wavBlob = encodeWavFromPcm16(chunksRef.current, sampleRate);
     chunksRef.current = [];
     setActualSampleRate(sampleRate);
+    setAudioQuality(quality);
     setRecordedBlob(wavBlob);
     setRecordedUrl(URL.createObjectURL(wavBlob));
   }
@@ -592,7 +600,24 @@ export default function App() {
                 </span>
               </>
             )}
+            {audioQuality && (
+              <>
+                {" "}
+                / Duration:{" "}
+                <span className="font-mono text-slate-300">
+                  {audioQuality.durationSeconds.toFixed(1)}s
+                </span>
+              </>
+            )}
           </p>
+        )}
+
+        {audioQuality && audioQuality.warnings.length > 0 && (
+          <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-200 space-y-1">
+            {audioQuality.warnings.map((warning) => (
+              <p key={warning}>{warning}</p>
+            ))}
+          </div>
         )}
 
         {recordedUrl && (
