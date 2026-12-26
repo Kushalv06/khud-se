@@ -65,6 +65,10 @@ type ServerDebateEvent =
       };
     }
   | {
+      type: "memory_recall";
+      matches: MemoryMatch[];
+    }
+  | {
       type: "verdict";
       outcome: "unlocked" | "vaulted";
       convictionScore: number;
@@ -89,6 +93,15 @@ interface PrismState {
     clearReasoning: number;
     notDismissive: number;
   };
+}
+
+interface MemoryMatch {
+  item: string;
+  price: number;
+  verdict: string;
+  summary: string;
+  similarity: number;
+  daysAgo: number;
 }
 
 interface VerdictState {
@@ -152,6 +165,7 @@ export function DebateCard({
   const [messages, setMessages] = useState<ChatEntry[]>([]);
   const [userPartial, setUserPartial] = useState("");
   const [prismState, setPrismState] = useState<PrismState | null>(null);
+  const [recalledMemories, setRecalledMemories] = useState<MemoryMatch[]>([]);
   const [verdict, setVerdict] = useState<VerdictState | null>(null);
   const [recentSessions, setRecentSessions] = useState<DebateSessionItem[]>([]);
   const [vaultItems, setVaultItems] = useState<DebateSessionItem[]>([]);
@@ -313,6 +327,12 @@ export function DebateCard({
       return;
     }
 
+    const trimmedItem = item.trim();
+    if (trimmedItem.length === 0) {
+      setError("Enter an item name before starting the call.");
+      return;
+    }
+
     // User gesture rule: create/resume AudioContexts and request mic on line 1.
     const captureCtx = new AudioContext({ sampleRate: 16000 });
     const playbackCtx = new AudioContext({ sampleRate: 24000 });
@@ -328,7 +348,6 @@ export function DebateCard({
 
     const parsedPrice = Number(price);
     const safePrice = Number.isFinite(parsedPrice) && parsedPrice >= 0 ? parsedPrice : 0;
-    const trimmedItem = item.trim() || "Impulse Purchase";
     const effectiveVoiceMode: VoiceMode =
       voiceMode === "clone" && hasClonedVoice ? "clone" : "bulbul";
 
@@ -336,6 +355,7 @@ export function DebateCard({
     setMessages([]);
     setUserPartial("");
     setPrismState(null);
+    setRecalledMemories([]);
     setVerdict(null);
     setIsUserSpeaking(false);
     setIsAiPlaying(false);
@@ -531,6 +551,9 @@ export function DebateCard({
             excuseType: msg.excuseType,
             breakdown: msg.breakdown,
           });
+          break;
+        case "memory_recall":
+          setRecalledMemories(msg.matches);
           break;
         case "verdict":
           setVerdict({
@@ -934,6 +957,28 @@ export function DebateCard({
           </div>
         )}
       </div>
+
+      {/* Semantic Memory Recall Pill */}
+      {recalledMemories.length > 0 && (
+        <div className="flex flex-wrap items-center gap-2 text-xs">
+          {recalledMemories.map((match, index) => (
+            <span
+              key={`${match.item}-${match.price}-${index}`}
+              className="inline-flex items-center gap-1.5 rounded-full border border-violet-500/35 bg-violet-500/10 px-3 py-1 text-violet-200"
+            >
+              <span className="h-1.5 w-1.5 rounded-full bg-violet-400" />
+              <span>
+                Memory Recall: matched &ldquo;{match.item} (₹{match.price})&rdquo;
+                &mdash;{" "}
+                <span className="font-mono font-medium">
+                  {Math.round(match.similarity * 100)}%
+                </span>{" "}
+                similar
+              </span>
+            </span>
+          ))}
+        </div>
+      )}
 
       {/* Verdict Banner */}
       {verdict && (
