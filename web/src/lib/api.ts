@@ -9,6 +9,7 @@ export interface UserProfile {
   name: string;
   email: string;
   voiceId: string | null;
+  isGuest?: boolean;
   defaultLang: string;
   strictnessLevel: number;
   createdAt: string;
@@ -80,6 +81,49 @@ export interface DebateSessionItem {
 export interface SessionsResponse {
   sessions: DebateSessionItem[];
   vaultItems: DebateSessionItem[];
+}
+
+export interface DictateGoalResponse {
+  cleanText: string;
+  suggestedGoal: {
+    name: string;
+    targetAmount: number;
+  } | null;
+  warning?: string;
+}
+
+export type SpendCategory =
+  | "food_dining"
+  | "shopping"
+  | "groceries"
+  | "transport"
+  | "entertainment"
+  | "bills_utilities"
+  | "health"
+  | "other";
+
+export interface ReceiptItem {
+  id: string;
+  merchant: string;
+  amount: number;
+  category: SpendCategory;
+  spendDate: string;
+  rawSummary: string;
+  source: "document_ai";
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ReceiptsResponse {
+  receipts: ReceiptItem[];
+  last7DaysTotal: number;
+  last7DaysCount: number;
+  byCategory: Partial<Record<SpendCategory, number>>;
+}
+
+export interface ScanReceiptResponse {
+  receipt: ReceiptItem;
+  extractedTextPreview: string;
 }
 
 export class ApiError extends Error {
@@ -156,6 +200,12 @@ export function loginUser(payload: {
   return requestJson<AuthResponse>("/api/auth/login", {
     method: "POST",
     body: JSON.stringify(payload),
+  });
+}
+
+export function loginAsGuest(): Promise<AuthResponse> {
+  return requestJson<AuthResponse>("/api/auth/guest", {
+    method: "POST",
   });
 }
 
@@ -257,4 +307,66 @@ export function updateGoal(
 
 export function fetchSessions(token: string): Promise<SessionsResponse> {
   return requestJson<SessionsResponse>("/api/sessions", { method: "GET" }, token);
+}
+
+export async function dictateGoal(
+  token: string,
+  wavBlob: Blob,
+  language?: string
+): Promise<DictateGoalResponse> {
+  const headers: Record<string, string> = {
+    Authorization: `Bearer ${token}`,
+    "Content-Type": "audio/wav",
+  };
+  if (language && language.trim().length > 0) {
+    headers["x-voice-language"] = language.trim();
+  }
+
+  const response = await fetch(`${API_BASE}/api/goals/dictate`, {
+    method: "POST",
+    headers,
+    body: wavBlob,
+  });
+
+  if (!response.ok) {
+    throw new ApiError(await parseError(response), response.status);
+  }
+
+  return (await response.json()) as DictateGoalResponse;
+}
+
+export function fetchReceipts(token: string): Promise<ReceiptsResponse> {
+  return requestJson<ReceiptsResponse>("/api/receipts", { method: "GET" }, token);
+}
+
+export async function scanReceipt(
+  token: string,
+  file: File
+): Promise<ScanReceiptResponse> {
+  const response = await fetch(`${API_BASE}/api/receipts/scan`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "Content-Type": file.type || "application/octet-stream",
+      "x-file-name": file.name,
+    },
+    body: file,
+  });
+
+  if (!response.ok) {
+    throw new ApiError(await parseError(response), response.status);
+  }
+
+  return (await response.json()) as ScanReceiptResponse;
+}
+
+export function deleteReceipt(
+  token: string,
+  id: string
+): Promise<{ deleted: boolean }> {
+  return requestJson<{ deleted: boolean }>(
+    `/api/receipts/${encodeURIComponent(id)}`,
+    { method: "DELETE" },
+    token
+  );
 }

@@ -5,6 +5,7 @@ import {
   cloneVoice,
   deleteClonedVoice,
   fetchMe,
+  loginAsGuest,
   loginUser,
   registerUser,
   speakInVoice,
@@ -19,6 +20,7 @@ import {
 import { LiveSttCard } from "./components/LiveSttCard";
 import { DebateCard } from "./components/DebateCard";
 import { GoalsCard } from "./components/GoalsCard";
+import { ReceiptsCard } from "./components/ReceiptsCard";
 import { VOICE_LANGUAGE_OPTIONS } from "./lib/languages";
 
 const TELEPROMPTER_SCRIPTS: Partial<Record<string, string>> = {
@@ -187,6 +189,21 @@ export default function App() {
       setToken(result.token);
       setUser(result.user);
       setPassword("");
+    } catch (err) {
+      setAuthError(getErrorMessage(err));
+    } finally {
+      setAuthLoading(false);
+    }
+  }
+
+  async function handleGuestLogin() {
+    setAuthLoading(true);
+    setAuthError(null);
+    try {
+      const response = await loginAsGuest();
+      localStorage.setItem(TOKEN_STORAGE_KEY, response.token);
+      setToken(response.token);
+      setUser(response.user);
     } catch (err) {
       setAuthError(getErrorMessage(err));
     } finally {
@@ -453,7 +470,14 @@ export default function App() {
           <div className="grid gap-3 rounded-xl bg-slate-950/70 p-4 text-sm sm:grid-cols-2">
             <div>
               <p className="text-xs uppercase tracking-wide text-slate-500">User</p>
-              <p className="font-medium text-white">{user.name}</p>
+              <div className="flex flex-wrap items-center gap-2">
+                <p className="font-medium text-white">{user.name}</p>
+                {user.isGuest && (
+                  <span className="rounded-full bg-amber-500/20 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-amber-300">
+                    Guest Demo
+                  </span>
+                )}
+              </div>
               <p className="text-slate-400">{user.email}</p>
             </div>
             <div>
@@ -539,17 +563,27 @@ export default function App() {
               </label>
             </div>
 
-            <button
-              type="submit"
-              disabled={authLoading}
-              className="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-500 disabled:opacity-50"
-            >
-              {authLoading
-                ? "Please wait..."
-                : authMode === "register"
-                  ? "Create Account"
-                  : "Sign In"}
-            </button>
+            <div className="flex flex-wrap items-center gap-3">
+              <button
+                type="submit"
+                disabled={authLoading}
+                className="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-500 disabled:opacity-50"
+              >
+                {authLoading
+                  ? "Please wait..."
+                  : authMode === "register"
+                    ? "Create Account"
+                    : "Sign In"}
+              </button>
+              <button
+                type="button"
+                disabled={authLoading}
+                onClick={handleGuestLogin}
+                className="rounded-lg border border-amber-500/50 bg-amber-500/15 px-4 py-2 text-sm font-medium text-amber-200 hover:bg-amber-500/25 disabled:opacity-50"
+              >
+                Try 1-Click Guest Demo
+              </button>
+            </div>
           </form>
         )}
       </section>
@@ -821,6 +855,9 @@ export default function App() {
         refreshKey={goalsRefreshKey}
         onUserUpdate={(updatedUser) => setUser(updatedUser)}
       />
+
+      {/* Bills & UPI Receipt Scanner */}
+      <ReceiptsCard token={token} />
 
       {/* Card 5: Live Voice Debate */}
       <DebateCard

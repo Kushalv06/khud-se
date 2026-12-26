@@ -1,7 +1,8 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import {
   ApiError,
   createGoal,
+  dictateGoal,
   fetchGoals,
   updateGoal,
   updatePreferences,
@@ -10,6 +11,10 @@ import {
   type UserProfile,
 } from "../lib/api";
 import { getThresholdForLevel } from "../lib/languages";
+import {
+  encodeWavFromPcm16,
+  trimAndNormalizePcm16,
+} from "../lib/wavEncoder";
 
 interface GoalsCardProps {
   token: string | null;
@@ -43,7 +48,137 @@ export function GoalsCard({
   const [goalTarget, setGoalTarget] = useState("");
   const [saving, setSaving] = useState(false);
   const [strictnessSaving, setStrictnessSaving] = useState(false);
+  const [isDictating, setIsDictating] = useState(false);
+  const [dictateLoading, setDictateLoading] = useState(false);
+  const [dictateTranscript, setDictateTranscript] = useState<string | null>(null);
+  const [dictateWarning, setDictateWarning] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  const audioCtxRef = useRef<AudioContext | null>(null);
+  const streamRef = useRef<MediaStream | null>(null);
+  const sourceNodeRef = useRef<MediaStreamAudioSourceNode | null>(null);
+  const workletNodeRef = useRef<AudioWorkletNode | null>(null);
+  const silentGainRef = useRef<GainNode | null>(null);
+  const chunksRef = useRef<Int16Array[]>([]);
+  const sampleRateRef = useRef(16000);
+
+  async function releaseDictateAudio() {
+    const workletNode = workletNodeRef.current;
+    const sourceNode = sourceNodeRef.current;
+    const silentGain = silentGainRef.current;
+    const stream = streamRef.current;
+    const audioCtx = audioCtxRef.current;
+
+    if (workletNode) {
+      workletNode.port.onmessage = null;
+    }
+    sourceNode?.disconnect();
+    workletNode?.disconnect();
+    silentGain?.disconnect();
+    stream?.getTracks().forEach((track) => track.stop());
+    if (audioCtx && audioCtx.state !== "closed") {
+      await audioCtx.close();
+    }
+
+    audioCtxRef.current = null;
+    streamRef.current = null;
+    sourceNodeRef.current = null;
+    workletNodeRef.current = null;
+    silentGainRef.current = null;
+  }
+
+  useEffect(() => {
+    return () => {
+      void releaseDictateAudio();
+    };
+  }, []);
+
+  async function handleStartDictate() {
+    if (!token || isDictating || dictateLoading) return;
+
+    // User gesture rule: create/resume AudioContext and request mic immediately.
+    const audioCtx = new AudioContext();
+    const resumePromise = audioCtx.resume();
+    const streamPromise = navigator.mediaDevices.getUserMedia({ audio: true });
+
+    setError(null);
+    setDictateWarning(null);
+    setDictateTranscript(null);
+    chunksRef.current = [];
+    audioCtxRef.current = audioCtx;
+    sampleRateRef.current = audioCtx.sampleRate;
+
+    try {
+      const [, stream] = await Promise.all([
+        resumePromise,
+        streamPromise,
+        audioCtx.audioWorklet.addModule("/pcm-processor.js"),
+      ]);
+      streamRef.current = stream;
+
+      const sourceNode = audioCtx.createMediaStreamSource(stream);
+      const workletNode = new AudioWorkletNode(audioCtx, "pcm-processor");
+      const silentGain = audioCtx.createGain();
+      silentGain.gain.value = 0;
+
+      workletNode.port.onmessage = (event: MessageEvent<ArrayBuffer>) => {
+        if (event.data instanceof ArrayBuffer) {
+          chunksRef.current.push(new Int16Array(event.data));
+        }
+      };
+
+      sourceNode.connect(workletNode);
+      workletNode.connect(silentGain);
+      silentGain.connect(audioCtx.destination);
+
+      sourceNodeRef.current = sourceNode;
+      workletNodeRef.current = workletNode;
+      silentGainRef.current = silentGain;
+      setIsDictating(true);
+    } catch (err) {
+      await releaseDictateAudio();
+      setError(`Could not start goal dictation: ${getErrorMessage(err)}`);
+    }
+  }
+
+  async function handleStopDictate() {
+    if (!token || !isDictating) return;
+    setIsDictating(false);
+    setDictateLoading(true);
+    setError(null);
+
+    try {
+      const workletNode = workletNodeRef.current;
+      if (workletNode) {
+        workletNode.port.postMessage("flush");
+        await new Promise((resolve) => window.setTimeout(resolve, 60));
+      }
+      const recordedChunks = chunksRef.current;
+      const sampleRate = sampleRateRef.current;
+      await releaseDictateAudio();
+
+      if (recordedChunks.length === 0) {
+        setDictateWarning("No audio captured. Try again and speak clearly.");
+        return;
+      }
+
+      const normalized = trimAndNormalizePcm16(recordedChunks, sampleRate);
+      const wavBlob = encodeWavFromPcm16(normalized.chunks, sampleRate);
+      const res = await dictateGoal(token, wavBlob, user?.defaultLang);
+
+      setDictateTranscript(res.cleanText || null);
+      setDictateWarning(res.warning ?? null);
+
+      if (res.suggestedGoal) {
+        setGoalName(res.suggestedGoal.name);
+        setGoalTarget(String(res.suggestedGoal.targetAmount));
+      }
+    } catch (err) {
+      setError(getErrorMessage(err));
+    } finally {
+      setDictateLoading(false);
+    }
+  }
 
   const strictness = user?.strictnessLevel ?? 3;
   const threshold = getThresholdForLevel(strictness);
@@ -260,7 +395,7 @@ export function GoalsCard({
             </div>
           </div>
 
-          <form onSubmit={handleCreateGoal} className="grid gap-3 sm:grid-cols-[1fr_140px_auto]">
+          <form onSubmit={handleCreateGoal} className="grid gap-3 sm:grid-cols-[1fr_140px_auto_auto]">
             <input
               type="text"
               value={goalName}
@@ -277,6 +412,22 @@ export function GoalsCard({
               className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white outline-none focus:border-indigo-500"
             />
             <button
+              type="button"
+              disabled={dictateLoading}
+              onClick={isDictating ? handleStopDictate : handleStartDictate}
+              className={`rounded-lg px-3 py-2 text-sm font-medium text-white disabled:opacity-50 ${
+                isDictating
+                  ? "bg-rose-600 hover:bg-rose-500"
+                  : "bg-emerald-700 hover:bg-emerald-600"
+              }`}
+            >
+              {dictateLoading
+                ? "Parsing..."
+                : isDictating
+                  ? "Stop Dictate"
+                  : "Dictate Goal"}
+            </button>
+            <button
               type="submit"
               disabled={saving}
               className="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-500 disabled:opacity-50"
@@ -284,6 +435,22 @@ export function GoalsCard({
               {saving ? "Saving..." : "Set Goal"}
             </button>
           </form>
+
+          {(dictateTranscript || dictateWarning) && (
+            <div className="space-y-1 rounded-lg border border-slate-800 bg-slate-950/70 px-3 py-2 text-xs">
+              {dictateTranscript && (
+                <p className="text-slate-200">
+                  <span className="font-semibold text-emerald-300">
+                    Dictate:
+                  </span>{" "}
+                  {dictateTranscript}
+                </p>
+              )}
+              {dictateWarning && (
+                <p className="text-amber-300">{dictateWarning}</p>
+              )}
+            </div>
+          )}
 
           {goals.length > 1 && (
             <div className="flex flex-wrap gap-2">
