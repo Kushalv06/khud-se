@@ -23,6 +23,8 @@ export interface IDebateSession extends Document {
   excuseCategory: string;
   verdict: DebateVerdict;
   vaultUntil: Date | null;
+  memorySummary: string;
+  embedding?: number[];
   createdAt: Date;
   updatedAt: Date;
 }
@@ -134,6 +136,15 @@ const debateSessionSchema = new Schema<IDebateSession>(
     vaultUntil: {
       type: Date,
       default: null,
+    },
+    memorySummary: {
+      type: String,
+      default: "",
+    },
+    embedding: {
+      type: [Number],
+      default: undefined,
+      select: false,
     },
   },
   {
