@@ -162,7 +162,7 @@ const MAX_DEBATE_TURNS = 5;
 const VAULT_DURATION_MS = 24 * 60 * 60 * 1000;
 const MIN_LANG_SWITCH_CONFIDENCE = 0.65;
 const DECIDED_TO_SKIP_THRESHOLD = 0.7;
-const PRISM_WAIT_MS = 450;
+const PRISM_WAIT_MS = 280;
 const STT_KEEPALIVE_INTERVAL_MS = 25_000;
 const FIRST_CLAUSE_MIN_CHARS = 35;
 const MAX_GLOBAL_ACTIVE_CALLS = 15;
@@ -358,6 +358,10 @@ type BrowserOutboundMessage =
       turnId: number;
       audioBase64: string;
       sampleRate: number;
+    }
+  | {
+      type: "ai_audio_done";
+      turnId: number;
     }
   | {
       type: "prism_update";
@@ -1247,6 +1251,12 @@ async function handleConnection(
         });
       } else if (msg.type === "event" && msg.data?.event_type === "final") {
         if (!llmStreamingForTurn) {
+          if (activeTurnId !== null) {
+            sendJsonToBrowser(clientWs, {
+              type: "ai_audio_done",
+              turnId: activeTurnId,
+            });
+          }
           waitingForTtsFinal = false;
           ttsReceivedTextForTurn = false;
           maybeFinalizeActiveTurn();
@@ -1742,21 +1752,23 @@ async function handleConnection(
           recordSessionTurn("user", cleaned, evt.language ?? currentLang);
 
           let currentTurnNum = userTurnCount;
-          const parallelTasks: Array<Promise<void>> = [];
+          let prismPromise: Promise<void> | null = null;
           if (verdict === "in_progress") {
             userTurnCount += 1;
             currentTurnNum = userTurnCount;
-            parallelTasks.push(runPrismForTurn(currentTurnNum, cleaned));
+            prismPromise = runPrismForTurn(currentTurnNum, cleaned);
           }
           if (pastMemories.length > 0) {
-            parallelTasks.push(runMemoryRecallForTurn(currentTurnNum, cleaned));
+            // Fire memory recall completely in parallel so a slow embedding call
+            // never delays Future You's voice reply.
+            void runMemoryRecallForTurn(currentTurnNum, cleaned);
           }
 
           void (async () => {
-            if (parallelTasks.length > 0) {
+            if (prismPromise) {
               let waitTimer: ReturnType<typeof setTimeout> | null = null;
               await Promise.race([
-                Promise.all(parallelTasks),
+                prismPromise,
                 new Promise<void>((resolve) => {
                   waitTimer = setTimeout(resolve, PRISM_WAIT_MS);
                 }),

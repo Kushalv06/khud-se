@@ -1,5 +1,14 @@
 export type AiMood = "CALM" | "SKEPTICAL" | "URGENT";
 
+export interface TurnPlaybackSnapshot {
+  turnId: number | null;
+  started: boolean;
+  elapsedSeconds: number;
+  bufferedSeconds: number;
+  scheduledSeconds: number;
+  isPlaying: boolean;
+}
+
 const MOOD_GAIN: Record<AiMood, number> = {
   CALM: 1.0,
   SKEPTICAL: 1.08,
@@ -30,6 +39,8 @@ export class PcmPlayer {
   private preRollTimer: number | null = null;
   private turnPlaybackStarted = false;
   private activeTurnId: number | null = null;
+  private turnBufferedSeconds = 0;
+  private turnScheduledSeconds = 0;
   private readonly onPlayingChange?: (isPlaying: boolean) => void;
 
   constructor(
@@ -137,6 +148,7 @@ export class PcmPlayer {
     const startAt = this.nextStartTime > now ? this.nextStartTime : now + 0.04;
     source.start(startAt);
     this.nextStartTime = startAt + buffer.duration;
+    this.turnScheduledSeconds += buffer.duration;
   }
 
   startTurn(turnId: number): void {
@@ -147,6 +159,41 @@ export class PcmPlayer {
     this.turnPlaybackStarted = false;
     this.nextStartTime = 0;
     this.carryByte = null;
+    this.turnBufferedSeconds = 0;
+    this.turnScheduledSeconds = 0;
+  }
+
+  getTurnPlaybackSnapshot(): TurnPlaybackSnapshot {
+    if (this.audioCtx.state === "closed" || this.activeTurnId === null) {
+      return {
+        turnId: null,
+        started: false,
+        elapsedSeconds: 0,
+        bufferedSeconds: 0,
+        scheduledSeconds: 0,
+        isPlaying: false,
+      };
+    }
+
+    const activePlaying = this.activeSources.size > 0;
+    let elapsedSeconds = 0;
+    if (this.turnPlaybackStarted) {
+      if (activePlaying) {
+        const remaining = Math.max(0, this.nextStartTime - this.audioCtx.currentTime);
+        elapsedSeconds = Math.max(0, this.turnScheduledSeconds - remaining);
+      } else {
+        elapsedSeconds = this.turnScheduledSeconds;
+      }
+    }
+
+    return {
+      turnId: this.activeTurnId,
+      started: this.turnPlaybackStarted,
+      elapsedSeconds,
+      bufferedSeconds: this.turnBufferedSeconds,
+      scheduledSeconds: this.turnScheduledSeconds,
+      isPlaying: activePlaying || this.preRollQueue.length > 0,
+    };
   }
 
   flushPreRoll(): void {
@@ -216,6 +263,7 @@ export class PcmPlayer {
       sampleRate,
       duration: sampleCount / sampleRate,
     };
+    this.turnBufferedSeconds += chunk.duration;
 
     if (this.turnPlaybackStarted) {
       this.scheduleChunk(chunk);
@@ -249,6 +297,8 @@ export class PcmPlayer {
     this.preRollDuration = 0;
     this.turnPlaybackStarted = false;
     this.activeTurnId = null;
+    this.turnBufferedSeconds = 0;
+    this.turnScheduledSeconds = 0;
     this.activeSources.clear();
     this.turnGain = null;
     this.nextStartTime = 0;

@@ -1,11 +1,13 @@
-import { useEffect, useRef } from "react";
-import type { AiMood } from "../lib/pcmPlayer";
+import { useEffect, useRef, type MutableRefObject } from "react";
+import type { AiMood, PcmPlayer } from "../lib/pcmPlayer";
 
 export interface VoiceOrbCanvasProps {
   mode: "hero" | "call";
   mood: AiMood;
-  aiLevel: number;
-  micLevel: number;
+  aiLevel?: number;
+  micLevel?: number;
+  playerRef?: MutableRefObject<PcmPlayer | null>;
+  micAnalyserRef?: MutableRefObject<AnalyserNode | null>;
   isAiSpeaking: boolean;
   isUserSpeaking: boolean;
   size?: number;
@@ -110,19 +112,24 @@ function rgbStr(c: [number, number, number], a: number): string {
 export function VoiceOrbCanvas({
   mode,
   mood,
-  aiLevel,
-  micLevel,
+  aiLevel = 0,
+  micLevel = 0,
+  playerRef,
+  micAnalyserRef,
   isAiSpeaking,
   isUserSpeaking,
   size = 250,
   className = "",
 }: VoiceOrbCanvasProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const micBufferRef = useRef<Uint8Array<ArrayBuffer> | null>(null);
   const stateRef = useRef({
     mode,
     mood,
     aiLevel,
     micLevel,
+    playerRef,
+    micAnalyserRef,
     isAiSpeaking,
     isUserSpeaking,
   });
@@ -131,6 +138,8 @@ export function VoiceOrbCanvas({
     mood,
     aiLevel,
     micLevel,
+    playerRef,
+    micAnalyserRef,
     isAiSpeaking,
     isUserSpeaking,
   };
@@ -211,12 +220,44 @@ export function VoiceOrbCanvas({
         c3[i] = lerp(c3[i], targetPalette.c3[i], colorRate);
       }
 
+      // Sample live audio directly inside the canvas RAF loop (0 React re-renders/sec).
+      const liveAiLevel = s.playerRef
+        ? (s.playerRef.current?.getAudioLevel() ?? 0)
+        : s.aiLevel;
+      let liveMicLevel = s.micLevel;
+      if (s.micAnalyserRef) {
+        const analyser = s.micAnalyserRef.current;
+        if (analyser) {
+          if (
+            !micBufferRef.current ||
+            micBufferRef.current.length !== analyser.fftSize
+          ) {
+            micBufferRef.current = new Uint8Array(
+              new ArrayBuffer(analyser.fftSize)
+            );
+          }
+          analyser.getByteTimeDomainData(micBufferRef.current);
+          let sum = 0;
+          const buf = micBufferRef.current;
+          for (let i = 0; i < buf.length; i += 1) {
+            const n = (buf[i] - 128) / 128;
+            sum += n * n;
+          }
+          liveMicLevel = Math.max(
+            0,
+            Math.min(1, Math.sqrt(sum / buf.length) * 3.4)
+          );
+        } else {
+          liveMicLevel = 0;
+        }
+      }
+
       // Smooth voice energy
       const rawEnergy = s.isAiSpeaking
-        ? Math.max(s.aiLevel, 0.2)
+        ? Math.max(liveAiLevel, 0.2)
         : s.isUserSpeaking
-          ? Math.max(s.micLevel, 0.16)
-          : Math.max(s.aiLevel, s.micLevel) * 0.5;
+          ? Math.max(liveMicLevel, 0.16)
+          : Math.max(liveAiLevel, liveMicLevel) * 0.5;
       energy = lerp(energy, rawEnergy, Math.min(1, dt * 10));
 
       // Smooth full-screen cursor tracking with gentle spring feel

@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import type { AiMood, PcmPlayer } from "../lib/pcmPlayer";
 import { VoiceOrbCanvas } from "./VoiceOrbCanvas";
+import { AiSyncedCaption, UserLiveCaption } from "./SyncedCaption";
 import {
   CheckCircleIcon,
   CloseIcon,
@@ -17,6 +18,8 @@ export interface CallChatEntry {
   languageCode?: string;
   mood?: AiMood;
   interrupted?: boolean;
+  textDone?: boolean;
+  audioDone?: boolean;
 }
 
 export interface CallPrismState {
@@ -127,10 +130,7 @@ export function LiveCallOverlay({
   onEndCall,
   onDismissVerdict,
 }: LiveCallOverlayProps) {
-  const [aiLevel, setAiLevel] = useState(0);
-  const [micLevel, setMicLevel] = useState(0);
   const [showTranscript, setShowTranscript] = useState(false);
-  const micBufferRef = useRef<Uint8Array<ArrayBuffer> | null>(null);
 
   useEffect(() => {
     if (!isOpen) {
@@ -141,40 +141,10 @@ export function LiveCallOverlay({
     const previousOverflow = document.body.style.overflow;
     document.body.style.overflow = "hidden";
 
-    let rafId = 0;
-    const sample = () => {
-      const playerLevel = playerRef.current?.getAudioLevel() ?? 0;
-      let userLevel = 0;
-      const analyser = micAnalyserRef.current;
-      if (analyser) {
-        if (
-          !micBufferRef.current ||
-          micBufferRef.current.length !== analyser.fftSize
-        ) {
-          micBufferRef.current = new Uint8Array(new ArrayBuffer(analyser.fftSize));
-        }
-        analyser.getByteTimeDomainData(micBufferRef.current);
-        let sum = 0;
-        const buf = micBufferRef.current;
-        for (let i = 0; i < buf.length; i += 1) {
-          const n = (buf[i] - 128) / 128;
-          sum += n * n;
-        }
-        userLevel = Math.max(0, Math.min(1, Math.sqrt(sum / buf.length) * 3.4));
-      }
-
-      setAiLevel(playerLevel);
-      setMicLevel(userLevel);
-      rafId = window.requestAnimationFrame(sample);
-    };
-
-    rafId = window.requestAnimationFrame(sample);
-
     return () => {
-      window.cancelAnimationFrame(rafId);
       document.body.style.overflow = previousOverflow;
     };
-  }, [isOpen, playerRef, micAnalyserRef]);
+  }, [isOpen]);
 
   if (!isOpen) {
     return null;
@@ -249,8 +219,8 @@ export function LiveCallOverlay({
           <VoiceOrbCanvas
             mode="call"
             mood={currentMood}
-            aiLevel={aiLevel}
-            micLevel={micLevel}
+            playerRef={playerRef}
+            micAnalyserRef={micAnalyserRef}
             isAiSpeaking={isAiSpeaking}
             isUserSpeaking={isUserSpeaking}
             size={236}
@@ -296,22 +266,27 @@ export function LiveCallOverlay({
             </button>
           </div>
         ) : (
-          <div className="flex min-h-[104px] w-full flex-col items-center justify-center gap-2.5 text-center">
-            <p className="max-w-xl font-serif text-[26px] leading-[1.22] tracking-[-0.01em] text-[#FCFBF9] sm:text-[32px]">
-              {latestAi?.text
-                ? `“${latestAi.text}”`
-                : callStatus === "connecting"
-                  ? "Connecting you with your future self…"
-                  : "Listening. Tell Future You why you want this."}
+          <div className="flex min-h-[112px] w-full flex-col items-center justify-center gap-3 text-center">
+            <p className="max-w-xl font-serif text-[26px] leading-[1.24] tracking-[-0.01em] text-[#FCFBF9] sm:text-[32px]">
+              {latestAi ? (
+                <AiSyncedCaption
+                  entry={latestAi}
+                  playerRef={playerRef}
+                  isAiPlaying={isAiPlaying}
+                  isAiGenerating={isAiGenerating}
+                />
+              ) : callStatus === "connecting" ? (
+                "Connecting you with your future self…"
+              ) : (
+                "Listening. Tell Future You why you want this."
+              )}
             </p>
 
             {captionUserText && (
-              <p className="max-w-lg text-sm text-white/60 animate-caption-rise">
-                You:{" "}
-                <span className={userPartial ? "italic text-white/80" : ""}>
-                  “{captionUserText}”
-                </span>
-              </p>
+              <UserLiveCaption
+                text={captionUserText}
+                isPartial={Boolean(userPartial.trim())}
+              />
             )}
 
             {messages.length > 1 && (

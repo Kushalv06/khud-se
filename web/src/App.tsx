@@ -70,6 +70,10 @@ type ServerDebateEvent =
       sampleRate: number;
     }
   | {
+      type: "ai_audio_done";
+      turnId: number;
+    }
+  | {
       type: "prism_update";
       turnNumber: number;
       maxTurns: number;
@@ -182,10 +186,12 @@ export default function App() {
   const verdictTimerRef = useRef<number | null>(null);
   const callItemRef = useRef("");
   const callStatusRef = useRef<"idle" | "connecting" | "live" | "stopping">("idle");
+  const isAiGeneratingRef = useRef(false);
   const tokenRef = useRef<string | null>(token);
   const handleEndCallRef = useRef<() => Promise<void>>(async () => {});
 
   callStatusRef.current = callStatus;
+  isAiGeneratingRef.current = isAiGenerating;
   tokenRef.current = token;
 
   const hasClonedVoice = Boolean(user?.voiceId);
@@ -601,9 +607,24 @@ export default function App() {
       switch (msg.type) {
         case "vad":
           setIsUserSpeaking(msg.state === "start");
-          if (msg.state === "start" && playerRef.current?.isPlaying()) {
-            blockedThroughTurnIdRef.current = highestAiTurnIdRef.current;
-            playerRef.current.stopImmediately();
+          if (
+            msg.state === "start" &&
+            (playerRef.current?.isPlaying() || isAiGeneratingRef.current)
+          ) {
+            const cutTurnId = highestAiTurnIdRef.current;
+            blockedThroughTurnIdRef.current = cutTurnId;
+            isAiGeneratingRef.current = false;
+            setIsAiGenerating(false);
+            playerRef.current?.stopImmediately();
+            if (cutTurnId > 0) {
+              setMessages((prev) =>
+                prev.map((entry) =>
+                  entry.role === "assistant" && entry.turnId === cutTurnId
+                    ? { ...entry, interrupted: true }
+                    : entry
+                )
+              );
+            }
           }
           break;
         case "ai_mood":
@@ -688,7 +709,17 @@ export default function App() {
           setMessages((prev) =>
             prev.map((entry) =>
               entry.role === "assistant" && entry.turnId === msg.turnId
-                ? { ...entry, languageCode: msg.languageCode }
+                ? { ...entry, languageCode: msg.languageCode, textDone: true }
+                : entry
+            )
+          );
+          break;
+        case "ai_audio_done":
+          if (msg.turnId <= blockedThroughTurnIdRef.current) break;
+          setMessages((prev) =>
+            prev.map((entry) =>
+              entry.role === "assistant" && entry.turnId === msg.turnId
+                ? { ...entry, audioDone: true }
                 : entry
             )
           );
@@ -829,8 +860,9 @@ export default function App() {
         activeWs.send(audioPayload);
       };
 
+      // Keep micAnalyser in parallel so the worklet receives raw mic frames directly.
+      sourceNode.connect(workletNode);
       sourceNode.connect(micAnalyser);
-      micAnalyser.connect(workletNode);
       workletNode.connect(silentGain);
       silentGain.connect(captureCtx.destination);
 
