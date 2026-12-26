@@ -1,11 +1,41 @@
+import crypto from "crypto";
 import { Router, type Request, type Response } from "express";
 import bcrypt from "bcryptjs";
 import jwt from "jsonwebtoken";
 import { z } from "zod";
 import { User, toPublicUser } from "../models/User";
+import { Goal } from "../models/Goal";
 import { getJwtSecret, requireAuth } from "../middleware/auth";
 
 export const authRouter = Router();
+
+const GUEST_RATE_LIMIT_MAX = 25;
+const GUEST_RATE_LIMIT_WINDOW_MS = 60 * 60 * 1000;
+const guestCreationHits = new Map<string, number[]>();
+
+function isGuestRateLimited(ip: string): boolean {
+  const now = Date.now();
+  const cutoff = now - GUEST_RATE_LIMIT_WINDOW_MS;
+  const recent = (guestCreationHits.get(ip) ?? []).filter((ts) => ts > cutoff);
+  if (recent.length >= GUEST_RATE_LIMIT_MAX) {
+    guestCreationHits.set(ip, recent);
+    return true;
+  }
+  recent.push(now);
+  guestCreationHits.set(ip, recent);
+  // Opportunistic pruning to keep the map small.
+  if (guestCreationHits.size > 500) {
+    for (const [key, timestamps] of guestCreationHits.entries()) {
+      const alive = timestamps.filter((ts) => ts > cutoff);
+      if (alive.length === 0) {
+        guestCreationHits.delete(key);
+      } else {
+        guestCreationHits.set(key, alive);
+      }
+    }
+  }
+  return false;
+}
 
 const registerSchema = z.object({
   name: z.string().trim().min(1, "Name is required"),
@@ -135,6 +165,48 @@ authRouter.post("/login", async (req: Request, res: Response): Promise<void> => 
   } catch (err) {
     console.error("Login error:", err);
     res.status(500).json({ error: "Internal server error" });
+  }
+});
+
+authRouter.post("/guest", async (req: Request, res: Response): Promise<void> => {
+  const clientIp = req.ip || req.socket.remoteAddress || "unknown";
+  if (isGuestRateLimited(clientIp)) {
+    res.status(429).json({
+      error: "Too many guest demo accounts created from this IP. Try again later.",
+    });
+    return;
+  }
+
+  try {
+    const hex = crypto.randomBytes(6).toString("hex");
+    const randomSecret = crypto.randomBytes(24).toString("hex");
+    const passwordHash = await bcrypt.hash(randomSecret, 10);
+
+    const user = await User.create({
+      name: "Guest Explorer",
+      email: `guest-${hex}@khudse.local`,
+      passwordHash,
+      isGuest: true,
+      defaultLang: "en-IN",
+      strictnessLevel: 3,
+    });
+
+    await Goal.create({
+      userId: user._id,
+      name: "Laptop Upgrade",
+      targetAmount: 50000,
+      savedAmount: 4200,
+      isActive: true,
+    });
+
+    const token = signAuthToken(user._id.toString());
+    res.status(201).json({
+      token,
+      user: toPublicUser(user),
+    });
+  } catch (err) {
+    console.error("Guest demo creation error:", err);
+    res.status(500).json({ error: "Failed to create guest demo session" });
   }
 });
 

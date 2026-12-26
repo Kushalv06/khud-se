@@ -6,6 +6,8 @@ export interface IUser extends Document {
   email: string;
   passwordHash: string;
   voiceId: string | null;
+  voiceClonedAt: Date | null;
+  isGuest: boolean;
   defaultLang: string;
   strictnessLevel: number;
   createdAt: Date;
@@ -17,6 +19,7 @@ export interface PublicUser {
   name: string;
   email: string;
   voiceId: string | null;
+  isGuest: boolean;
   defaultLang: string;
   strictnessLevel: number;
   createdAt: Date;
@@ -45,6 +48,15 @@ const userSchema = new Schema<IUser>(
     voiceId: {
       type: String,
       default: null,
+    },
+    voiceClonedAt: {
+      type: Date,
+      default: null,
+    },
+    isGuest: {
+      type: Boolean,
+      default: false,
+      index: true,
     },
     defaultLang: {
       type: String,
@@ -77,6 +89,7 @@ export function toPublicUser(user: IUser): PublicUser {
     name: user.name,
     email: user.email,
     voiceId: user.voiceId,
+    isGuest: Boolean(user.isGuest),
     defaultLang: user.defaultLang,
     strictnessLevel: user.strictnessLevel,
     createdAt: user.createdAt,
