@@ -9,6 +9,12 @@ import {
   type ExcuseType,
   type PrismEvaluation,
 } from "../lib/prism";
+import {
+  MEMORY_SIMILARITY_THRESHOLD,
+  cosineSimilarity,
+  embedDocument,
+  embedQuery,
+} from "../lib/embeddings";
 import { User } from "../models/User";
 import { Goal } from "../models/Goal";
 import {
@@ -29,7 +35,124 @@ const SARVAM_VOICE_CLONE_WS_URL =
   "wss://api.sarvam.ai/voices/clone/ws?send_completion_event=true";
 const SARVAM_BULBUL_WS_URL =
   "wss://api.sarvam.ai/text-to-speech/ws?model=bulbul:v4-flash&send_completion_event=true";
-const SARVAM_CHAT_URL = "https://api.sarvam.ai/v1/chat/completions";
+const DEFAULT_DEBATE_CHAT_MODEL = "sarvam-105b-conversations";
+const SARVAM_CHAT_V1_URL = "https://api.sarvam.ai/v1/chat/completions";
+const SARVAM_CHAT_V2_URL = "https://api.sarvam.ai/v2/chat/completions";
+
+function resolveSarvamChatConfig(model: string): {
+  model: string;
+  url: string;
+  disableReasoning: boolean;
+} {
+  const isSarvamV1 = model.startsWith("sarvam-");
+  return {
+    model,
+    url: isSarvamV1 ? SARVAM_CHAT_V1_URL : SARVAM_CHAT_V2_URL,
+    disableReasoning: model !== "sarvam-105b-conversations",
+  };
+}
+
+function getDebateChatConfig(): {
+  model: string;
+  url: string;
+  disableReasoning: boolean;
+} {
+  const raw = process.env.DEBATE_CHAT_MODEL?.trim();
+  const model = raw && raw.length > 0 ? raw : DEFAULT_DEBATE_CHAT_MODEL;
+  return resolveSarvamChatConfig(model);
+}
+
+function getMemorySummaryChatConfig(): {
+  model: string;
+  url: string;
+  disableReasoning: boolean;
+} | null {
+  const raw = process.env.MEMORY_SUMMARY_MODEL?.trim();
+  if (!raw || raw.length === 0) {
+    return null;
+  }
+  return resolveSarvamChatConfig(raw);
+}
+
+const chatCompletionResponseSchema = z
+  .object({
+    choices: z
+      .array(
+        z.object({
+          message: z
+            .object({
+              content: z.string().nullable().optional(),
+            })
+            .optional(),
+        })
+      )
+      .optional(),
+  })
+  .passthrough();
+
+async function generateMemorySummaryWithModel(
+  apiKey: string,
+  fallbackSummary: string,
+  transcriptLines: string[]
+): Promise<string> {
+  const cfg = getMemorySummaryChatConfig();
+  if (!cfg || transcriptLines.length === 0) {
+    return fallbackSummary;
+  }
+
+  try {
+    const response = await fetch(cfg.url, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "api-subscription-key": apiKey,
+      },
+      body: JSON.stringify({
+        model: cfg.model,
+        messages: [
+          {
+            role: "system",
+            content:
+              "Write a concise factual summary (1-2 short plain-text sentences, under 350 chars) of this call using ONLY facts and words actually stated in the transcript. Never invent items, prices, excuses, motives, or generic labels like 'impulse purchase'. No markdown, no bullets.",
+          },
+          {
+            role: "user",
+            content: `Session context: ${fallbackSummary.split(" | User said:")[0]}\n\nTranscript:\n${transcriptLines.join("\n").slice(0, 2500)}`,
+          },
+        ],
+        stream: false,
+        max_tokens: 180,
+        ...(cfg.disableReasoning ? { reasoning_effort: null } : {}),
+      }),
+      signal: AbortSignal.timeout(10_000),
+    });
+
+    if (!response.ok) {
+      const errorText = await response.text().catch(() => "");
+      console.error(
+        `[Memory Summary] ${cfg.model} failed (${response.status}):`,
+        errorText.slice(0, 200)
+      );
+      return fallbackSummary;
+    }
+
+    const rawJson: unknown = await response.json();
+    const parsed = chatCompletionResponseSchema.safeParse(rawJson);
+    const content = parsed.success
+      ? parsed.data.choices?.[0]?.message?.content?.trim()
+      : undefined;
+    if (!content) {
+      console.warn(`[Memory Summary] ${cfg.model} returned empty content; using fallback`);
+      return fallbackSummary;
+    }
+
+    console.log(`[Memory Summary] generated via ${cfg.model}`);
+    return content.slice(0, 450);
+  } catch (err) {
+    console.error(`[Memory Summary] ${cfg.model} error:`, err);
+    return fallbackSummary;
+  }
+}
 const TTS_SAMPLE_RATE = 24000;
 const MAX_PENDING_AUDIO_CHUNKS = 50;
 const MAX_HISTORY_MESSAGES = 20;
@@ -119,6 +242,25 @@ const LANGUAGE_LABELS: Record<SupportedTtsLang, string> = {
 interface ChatMessage {
   role: "system" | "user" | "assistant";
   content: string;
+}
+
+interface RecalledMemory {
+  item: string;
+  price: number;
+  verdict: string;
+  summary: string;
+  similarity: number;
+  daysAgo: number;
+}
+
+interface StoredMemorySession {
+  item: string;
+  price: number;
+  verdict: DebateVerdict;
+  excuseCategory: string;
+  memorySummary: string;
+  createdAt: Date;
+  embedding: number[];
 }
 
 const startCallSchema = z.object({
@@ -223,6 +365,10 @@ type BrowserOutboundMessage =
         clearReasoning: number;
         notDismissive: number;
       };
+    }
+  | {
+      type: "memory_recall";
+      matches: RecalledMemory[];
     }
   | {
       type: "verdict";
@@ -366,6 +512,7 @@ interface PromptContext {
   threshold: number;
   verdict: DebateVerdict;
   vaultReason: "decided_to_skip" | "manual_vault" | "max_turns" | null;
+  recalledMemories: RecalledMemory[];
 }
 
 function buildSystemPrompt(ctx: PromptContext): string {
@@ -403,6 +550,20 @@ function buildSystemPrompt(ctx: PromptContext): string {
         "They have not really paused on how this affects their goal yet. Bring their goal back into the moment with emotional honesty."
       );
     }
+  }
+
+  if (ctx.recalledMemories.length > 0) {
+    const memoryLines = ctx.recalledMemories
+      .map(
+        (m) =>
+          `"${m.item}" (₹${m.price}, ${m.verdict}, ${
+            m.daysAgo === 0 ? "today" : `${m.daysAgo}d ago`
+          }): ${m.summary}`
+      )
+      .join(" | ");
+    parts.push(
+      `Similar past decisions from this user's history (reference only if clearly relevant to what they just said; never force it or invent details not written here): ${memoryLines}`
+    );
   }
 
   parts.push(
@@ -481,6 +642,14 @@ function sendJsonToBrowser(ws: WebSocket, payload: BrowserOutboundMessage): void
 }
 
 export function createDebateWebSocketServer(): WebSocketServer {
+  const chatCfg = getDebateChatConfig();
+  const summaryCfg = getMemorySummaryChatConfig();
+  console.log(`[Debate LLM] ${chatCfg.model} -> ${chatCfg.url}`);
+  console.log(
+    summaryCfg
+      ? `[Memory Summary] ${summaryCfg.model} -> ${summaryCfg.url}`
+      : "[Memory Summary] template (set MEMORY_SUMMARY_MODEL to use an LLM)"
+  );
   const wss = new WebSocketServer({ noServer: true });
 
   wss.on("connection", (clientWs: WebSocket, req: IncomingMessage) => {
@@ -602,6 +771,9 @@ async function handleConnection(
   let activeGoalRemaining = 0;
   let latestPrism: PrismEvaluation | null = null;
   let lastPrismTurnNumber = 0;
+  let pastMemories: StoredMemorySession[] = [];
+  let recalledMemories: RecalledMemory[] = [];
+  let lastMemoryTurnNumber = 0;
   let verdict: DebateVerdict = "in_progress";
   let vaultReason: "decided_to_skip" | "manual_vault" | "max_turns" | null = null;
   const strictnessLevel =
@@ -662,6 +834,120 @@ async function handleConnection(
     });
   }
 
+  function saveSessionMemoryEmbedding(
+    finalVerdict: "unlocked" | "vaulted",
+    excuseCategory: string
+  ): void {
+    const targetSessionId = sessionId;
+    if (!targetSessionId) {
+      return;
+    }
+
+    const joinedUserTurns = sessionTurns
+      .filter((t) => t.role === "user")
+      .map((t) => t.text)
+      .join(" / ");
+    if (joinedUserTurns.trim().length === 0) {
+      return;
+    }
+
+    const headerParts: string[] = [];
+    if (item.trim().length > 0) {
+      headerParts.push(
+        price > 0 ? `Item: ${item.trim()} (₹${price})` : `Item: ${item.trim()}`
+      );
+    }
+    headerParts.push(`Verdict: ${finalVerdict}`);
+    const fallbackSummary = `${headerParts.join(" | ")} | User said: ${joinedUserTurns.slice(0, 400)}`;
+    const transcriptLines = sessionTurns.map(
+      (t) => `${t.role === "user" ? "User" : "FutureSelf"}: ${t.text}`
+    );
+
+    // Fire-and-forget so verdict delivery is never blocked by summary/embedding latency.
+    void (async () => {
+      const memorySummary = await generateMemorySummaryWithModel(
+        sarvamApiKey,
+        fallbackSummary,
+        transcriptLines
+      );
+      const embedding = await embedDocument(memorySummary);
+      try {
+        await DebateSession.findByIdAndUpdate(targetSessionId, {
+          $set: {
+            memorySummary,
+            ...(embedding ? { embedding } : {}),
+          },
+        });
+      } catch (err) {
+        console.error("Failed to save session memory embedding:", err);
+      }
+    })();
+  }
+
+  async function runMemoryRecallForTurn(
+    turnNumber: number,
+    excuseText: string
+  ): Promise<void> {
+    if (pastMemories.length === 0 || tornDown) {
+      return;
+    }
+
+    const queryVec = await embedQuery(`${item} (₹${price}): ${excuseText}`);
+    if (!queryVec || tornDown || turnNumber < lastMemoryTurnNumber) {
+      return;
+    }
+
+    const nowMs = Date.now();
+    const scored: Array<{ memory: StoredMemorySession; similarity: number }> = [];
+    let topScore = 0;
+
+    for (const memory of pastMemories) {
+      const similarity = cosineSimilarity(queryVec, memory.embedding);
+      if (similarity > topScore) {
+        topScore = similarity;
+      }
+      if (similarity >= MEMORY_SIMILARITY_THRESHOLD) {
+        scored.push({ memory, similarity });
+      }
+    }
+
+    scored.sort((a, b) => b.similarity - a.similarity);
+    const matches: RecalledMemory[] = scored.slice(0, 2).map(({ memory, similarity }) => {
+      const createdMs =
+        memory.createdAt instanceof Date
+          ? memory.createdAt.getTime()
+          : new Date(memory.createdAt).getTime();
+      const daysAgo = Math.max(
+        0,
+        Math.floor((nowMs - createdMs) / (1000 * 60 * 60 * 24))
+      );
+      return {
+        item: memory.item,
+        price: memory.price,
+        verdict: memory.verdict,
+        summary:
+          memory.memorySummary ||
+          `Pattern: ${memory.excuseCategory.replace(/_/g, " ")}`,
+        similarity: Number(similarity.toFixed(3)),
+        daysAgo,
+      };
+    });
+
+    console.log("[Memory]", {
+      topScore: Number(topScore.toFixed(3)),
+      matchCount: matches.length,
+    });
+
+    lastMemoryTurnNumber = turnNumber;
+    if (matches.length > 0) {
+      recalledMemories = matches;
+      sendJsonToBrowser(clientWs, {
+        type: "memory_recall",
+        matches,
+      });
+    }
+  }
+
   async function vaultSessionAndCreditGoal(
     reason: "decided_to_skip" | "manual_vault" | "max_turns",
     convictionScore: number,
@@ -685,6 +971,8 @@ async function handleConnection(
       vaultUntil: vaultUntil.toISOString(),
       reason,
     });
+
+    saveSessionMemoryEmbedding("vaulted", excuseCategory);
 
     if (activeGoalId && price > 0) {
       try {
@@ -767,6 +1055,7 @@ async function handleConnection(
         savedAmount: 0,
         reason: "mindful_unlock",
       });
+      saveSessionMemoryEmbedding("unlocked", evaluation.excuseType);
       await persistSessionUpdate({
         verdict: "unlocked",
         convictionScore: evaluation.convictionScore,
@@ -1042,6 +1331,7 @@ async function handleConnection(
           threshold: unlockThreshold,
           verdict,
           vaultReason,
+          recalledMemories,
         }),
       },
       ...conversationHistory,
@@ -1107,17 +1397,19 @@ async function handleConnection(
     }
 
     try {
-      const response = await fetch(SARVAM_CHAT_URL, {
+      const chatCfg = getDebateChatConfig();
+      const response = await fetch(chatCfg.url, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
           "api-subscription-key": sarvamApiKey,
         },
         body: JSON.stringify({
-          model: "sarvam-105b-conversations",
+          model: chatCfg.model,
           messages,
           stream: true,
           max_tokens: 220,
+          ...(chatCfg.disableReasoning ? { reasoning_effort: null } : {}),
         }),
         signal: abortController.signal,
       });
@@ -1403,18 +1695,21 @@ async function handleConnection(
           recordSessionTurn("user", cleaned, evt.language ?? currentLang);
 
           let currentTurnNum = userTurnCount;
-          let prismPromise: Promise<void> | null = null;
+          const parallelTasks: Array<Promise<void>> = [];
           if (verdict === "in_progress") {
             userTurnCount += 1;
             currentTurnNum = userTurnCount;
-            prismPromise = runPrismForTurn(currentTurnNum, cleaned);
+            parallelTasks.push(runPrismForTurn(currentTurnNum, cleaned));
+          }
+          if (pastMemories.length > 0) {
+            parallelTasks.push(runMemoryRecallForTurn(currentTurnNum, cleaned));
           }
 
           void (async () => {
-            if (prismPromise) {
+            if (parallelTasks.length > 0) {
               let waitTimer: ReturnType<typeof setTimeout> | null = null;
               await Promise.race([
-                prismPromise,
+                Promise.all(parallelTasks),
                 new Promise<void>((resolve) => {
                   waitTimer = setTimeout(resolve, PRISM_WAIT_MS);
                 }),
@@ -1427,7 +1722,7 @@ async function handleConnection(
             if (tornDown) {
               return;
             }
-            if (prismPromise && currentTurnNum !== userTurnCount) {
+            if (verdict === "in_progress" && currentTurnNum !== userTurnCount) {
               return;
             }
 
@@ -1594,15 +1889,45 @@ async function handleConnection(
       void (async () => {
         try {
           const ownerId = new Types.ObjectId(ownerUserId);
-          let activeGoal = await Goal.findOne({ userId: ownerId, isActive: true })
-            .select("name targetAmount savedAmount")
-            .lean();
+          const [primaryGoal, memoryDocs] = await Promise.all([
+            Goal.findOne({ userId: ownerId, isActive: true })
+              .select("name targetAmount savedAmount")
+              .lean(),
+            DebateSession.find({
+              userId: ownerId,
+              verdict: { $in: ["vaulted", "unlocked"] },
+              embedding: { $exists: true, $ne: [] },
+            })
+              .sort({ createdAt: -1 })
+              .limit(100)
+              .select(
+                "item price verdict excuseCategory memorySummary createdAt +embedding"
+              )
+              .lean(),
+          ]);
+
+          let activeGoal = primaryGoal;
           if (!activeGoal) {
             activeGoal = await Goal.findOne({ userId: ownerId })
               .sort({ updatedAt: -1 })
               .select("name targetAmount savedAmount")
               .lean();
           }
+
+          pastMemories = memoryDocs
+            .filter(
+              (doc): doc is typeof doc & { embedding: number[] } =>
+                Array.isArray(doc.embedding) && doc.embedding.length > 0
+            )
+            .map((doc) => ({
+              item: doc.item,
+              price: doc.price,
+              verdict: doc.verdict,
+              excuseCategory: doc.excuseCategory,
+              memorySummary: doc.memorySummary ?? "",
+              createdAt: doc.createdAt,
+              embedding: doc.embedding,
+            }));
 
           if (activeGoal) {
             activeGoalId = activeGoal._id;
