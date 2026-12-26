@@ -100,7 +100,7 @@ export function ReceiptsCard({ token }: ReceiptsCardProps) {
     try {
       const res = await scanReceipt(token, selectedFile);
       setLastPreview(
-        `Saved ${res.receipt.merchant} (₹${res.receipt.amount}) — ${res.extractedTextPreview}`
+        `Saved ${res.receipt.merchant} (₹${res.receipt.amount}): ${res.extractedTextPreview}`
       );
       setSelectedFile(null);
       if (fileInputRef.current) {

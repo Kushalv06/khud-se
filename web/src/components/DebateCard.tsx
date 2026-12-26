@@ -587,6 +587,12 @@ export function DebateCard({
       }
       if (event.code === 4001) {
         setError("WebSocket authentication failed. Please log in again.");
+      } else if (event.code === 4029) {
+        setError((prev) =>
+          prev && prev.trim().length > 0
+            ? prev
+            : event.reason || "Call limit reached. Please try again later."
+        );
       }
       void releaseResources(false).then(() => {
         setIsUserSpeaking(false);
@@ -969,7 +975,7 @@ export function DebateCard({
               <span className="h-1.5 w-1.5 rounded-full bg-violet-400" />
               <span>
                 Memory Recall: matched &ldquo;{match.item} (₹{match.price})&rdquo;
-                &mdash;{" "}
+                &middot;{" "}
                 <span className="font-mono font-medium">
                   {Math.round(match.similarity * 100)}%
                 </span>{" "}
@@ -1000,7 +1006,7 @@ export function DebateCard({
             verdict.reason === "manual_vault" ? (
             <p>
               <strong>
-                Nice call — skipped &amp; vaulted (+₹{verdict.savedAmount} Saved)
+                Nice call. Skipped &amp; vaulted (+₹{verdict.savedAmount} Saved)
               </strong>{" "}
               Added to your 24-hour cool-off vault and credited to your active
               goal.
