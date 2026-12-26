@@ -20,7 +20,7 @@ export function buildSttWsUrl(): string {
     ["endpointing", "vad"],
     ["threshold", "0.60"],
     ["prefix_padding_ms", "300"],
-    ["silence_duration_ms", "650"],
+    ["silence_duration_ms", "1100"],
     ["min_speech_duration_ms", "250"],
     ["encoding", "linear16"],
     ["sample_rate", "16000"],
