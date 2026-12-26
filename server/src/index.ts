@@ -6,6 +6,7 @@ import mongoose from "mongoose";
 import { authRouter } from "./routes/auth";
 import { voiceRouter } from "./routes/voice";
 import { goalsRouter, sessionsRouter } from "./routes/goals";
+import { receiptsRouter } from "./routes/receipts";
 import { createLiveSttWebSocketServer } from "./ws/liveStt";
 import { createDebateWebSocketServer } from "./ws/debate";
 
@@ -25,6 +26,7 @@ app.use(
       "Authorization",
       "x-voice-consent",
       "x-voice-language",
+      "x-file-name",
     ],
   })
 );
@@ -40,6 +42,7 @@ app.use("/api/auth", authRouter);
 app.use("/api/voice", voiceRouter);
 app.use("/api/goals", goalsRouter);
 app.use("/api/sessions", sessionsRouter);
+app.use("/api/receipts", receiptsRouter);
 
 app.use((_req: Request, res: Response) => {
   res.status(404).json({ error: "Route not found" });
@@ -52,7 +55,7 @@ app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
     "type" in err &&
     (err as { type?: unknown }).type === "entity.too.large"
   ) {
-    res.status(413).json({ error: "Audio payload exceeds the 12MB limit" });
+    res.status(413).json({ error: "Uploaded file exceeds the allowed size limit" });
     return;
   }
 

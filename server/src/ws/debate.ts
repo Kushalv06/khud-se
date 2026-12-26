@@ -17,6 +17,7 @@ import {
 } from "../lib/embeddings";
 import { User } from "../models/User";
 import { Goal } from "../models/Goal";
+import { SpendLog } from "../models/SpendLog";
 import {
   DebateSession,
   type DebateVerdict,
@@ -513,6 +514,7 @@ interface PromptContext {
   verdict: DebateVerdict;
   vaultReason: "decided_to_skip" | "manual_vault" | "max_turns" | null;
   recalledMemories: RecalledMemory[];
+  recentSpendSummary: string;
 }
 
 function buildSystemPrompt(ctx: PromptContext): string {
@@ -550,6 +552,12 @@ function buildSystemPrompt(ctx: PromptContext): string {
         "They have not really paused on how this affects their goal yet. Bring their goal back into the moment with emotional honesty."
       );
     }
+  }
+
+  if (ctx.recentSpendSummary.length > 0) {
+    parts.push(
+      `Real spending they logged in the last 7 days: ${ctx.recentSpendSummary}. Mention this naturally ONLY when relevant to their budget or current purchase—do not repeat it mechanically every turn.`
+    );
   }
 
   if (ctx.recalledMemories.length > 0) {
@@ -774,6 +782,8 @@ async function handleConnection(
   let pastMemories: StoredMemorySession[] = [];
   let recalledMemories: RecalledMemory[] = [];
   let lastMemoryTurnNumber = 0;
+  let recentSpendTotal = 0;
+  let recentSpendSummary = "";
   let verdict: DebateVerdict = "in_progress";
   let vaultReason: "decided_to_skip" | "manual_vault" | "max_turns" | null = null;
   const strictnessLevel =
@@ -1011,6 +1021,7 @@ async function handleConnection(
       turnNumber,
       latestExcuse: excuseText,
       conversationSummary: summary,
+      recent7dSpendInr: recentSpendTotal,
     });
 
     if (!evaluation || tornDown || turnNumber < lastPrismTurnNumber) {
@@ -1332,6 +1343,7 @@ async function handleConnection(
           verdict,
           vaultReason,
           recalledMemories,
+          recentSpendSummary,
         }),
       },
       ...conversationHistory,
@@ -1889,7 +1901,8 @@ async function handleConnection(
       void (async () => {
         try {
           const ownerId = new Types.ObjectId(ownerUserId);
-          const [primaryGoal, memoryDocs] = await Promise.all([
+          const sevenDaysAgo = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000);
+          const [primaryGoal, memoryDocs, recentSpends] = await Promise.all([
             Goal.findOne({ userId: ownerId, isActive: true })
               .select("name targetAmount savedAmount")
               .lean(),
@@ -1904,7 +1917,31 @@ async function handleConnection(
                 "item price verdict excuseCategory memorySummary createdAt +embedding"
               )
               .lean(),
+            SpendLog.find({
+              userId: ownerId,
+              $or: [
+                { spendDate: { $gte: sevenDaysAgo } },
+                { spendDate: { $exists: false }, createdAt: { $gte: sevenDaysAgo } },
+              ],
+            })
+              .sort({ spendDate: -1, createdAt: -1 })
+              .limit(20)
+              .select("merchant amount category spendDate")
+              .lean(),
           ]);
+
+          let spendSum = 0;
+          for (const entry of recentSpends) {
+            spendSum += entry.amount;
+          }
+          recentSpendTotal = Math.round(spendSum);
+          if (recentSpendTotal > 0) {
+            const topSamples = recentSpends
+              .slice(0, 3)
+              .map((entry) => `₹${Math.round(entry.amount)} ${entry.merchant}`)
+              .join(", ");
+            recentSpendSummary = `₹${recentSpendTotal.toLocaleString("en-IN")} across ${recentSpends.length} logged bill${recentSpends.length === 1 ? "" : "s"}/UPI receipt${recentSpends.length === 1 ? "" : "s"} in the last 7 days${topSamples ? ` (recent: ${topSamples})` : ""}`;
+          }
 
           let activeGoal = primaryGoal;
           if (!activeGoal) {

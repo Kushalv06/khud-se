@@ -37,6 +37,7 @@ export interface PrismStateInput {
   turnNumber: number;
   latestExcuse: string;
   conversationSummary: string;
+  recent7dSpendInr?: number;
 }
 
 export interface PrismEvaluation {
@@ -103,6 +104,9 @@ export async function evaluateWithPrism(
         turn_number: state.turnNumber,
         latest_user_message: state.latestExcuse,
         full_conversation: state.conversationSummary,
+        ...(typeof state.recent7dSpendInr === "number"
+          ? { recent_7d_logged_spend_inr: state.recent7dSpendInr }
+          : {}),
       },
       questions: {
         goalAware: {
