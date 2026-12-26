@@ -18,6 +18,8 @@ interface QueuedPcmChunk {
 export class PcmPlayer {
   private readonly audioCtx: AudioContext;
   private readonly compressor: DynamicsCompressorNode;
+  private readonly analyser: AnalyserNode;
+  private readonly timeDomainData: Uint8Array<ArrayBuffer>;
   private readonly activeSources = new Set<AudioBufferSourceNode>();
   private turnGain: GainNode | null = null;
   private baseGain = MOOD_GAIN.CALM;
@@ -44,8 +46,31 @@ export class PcmPlayer {
     compressor.ratio.value = 6;
     compressor.attack.value = 0.005;
     compressor.release.value = 0.12;
-    compressor.connect(audioCtx.destination);
+
+    const analyser = audioCtx.createAnalyser();
+    analyser.fftSize = 256;
+    analyser.smoothingTimeConstant = 0.65;
+
+    compressor.connect(analyser);
+    analyser.connect(audioCtx.destination);
     this.compressor = compressor;
+    this.analyser = analyser;
+    this.timeDomainData = new Uint8Array(new ArrayBuffer(analyser.fftSize));
+  }
+
+  getAudioLevel(): number {
+    if (this.audioCtx.state !== "running" || this.activeSources.size === 0) {
+      return 0;
+    }
+    this.analyser.getByteTimeDomainData(this.timeDomainData);
+    let sumSquares = 0;
+    const len = this.timeDomainData.length;
+    for (let i = 0; i < len; i += 1) {
+      const normalized = (this.timeDomainData[i] - 128) / 128;
+      sumSquares += normalized * normalized;
+    }
+    const rms = Math.sqrt(sumSquares / len);
+    return Math.max(0, Math.min(1, rms * 2.8));
   }
 
   private getOrCreateTurnGain(): GainNode {
