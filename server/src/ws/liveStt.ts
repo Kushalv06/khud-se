@@ -2,6 +2,7 @@ import type { IncomingMessage } from "http";
 import { WebSocket, WebSocketServer, type RawData } from "ws";
 import { z } from "zod";
 import { isSarvamConfigured } from "../lib/sarvam";
+import { isRateLimitExemptUser } from "../middleware/rateLimit";
 import {
   MAX_AUDIO_CHUNK_BYTES,
   buildSttWsUrl,
@@ -14,6 +15,7 @@ import {
 
 const MAX_PENDING_CHUNKS = 50;
 const STT_KEEPALIVE_INTERVAL_MS = 25_000;
+const MAX_LIVE_STT_DURATION_MS = 3 * 60 * 1000;
 // 20ms of silent 16 kHz mono Int16 PCM (320 samples * 2 bytes = 640 bytes)
 const STT_SILENCE_KEEPALIVE_BASE64 = Buffer.alloc(640).toString("base64");
 
@@ -55,10 +57,12 @@ export function createLiveSttWebSocketServer(): WebSocketServer {
 
   wss.on("connection", (clientWs: WebSocket, req: IncomingMessage) => {
     const token = extractToken(req);
-    if (!token || !verifyToken(token)) {
+    const userId = token ? verifyToken(token) : null;
+    if (!userId) {
       clientWs.close(4001, "Unauthorized");
       return;
     }
+    const isExemptUser = isRateLimitExemptUser(userId);
 
     if (!isSarvamConfigured()) {
       sendJsonToClient(clientWs, {
@@ -81,12 +85,20 @@ export function createLiveSttWebSocketServer(): WebSocketServer {
     let isClosingUpstream = false;
     let closeTimer: ReturnType<typeof setTimeout> | null = null;
     let keepAliveTimer: ReturnType<typeof setInterval> | null = null;
+    let maxDurationTimer: ReturnType<typeof setTimeout> | null = null;
     let lastAudioSentAt = Date.now();
 
     function clearKeepAliveTimer(): void {
       if (keepAliveTimer !== null) {
         clearInterval(keepAliveTimer);
         keepAliveTimer = null;
+      }
+    }
+
+    function clearMaxDurationTimer(): void {
+      if (maxDurationTimer !== null) {
+        clearTimeout(maxDurationTimer);
+        maxDurationTimer = null;
       }
     }
 
@@ -121,6 +133,7 @@ export function createLiveSttWebSocketServer(): WebSocketServer {
       }
       isClosingUpstream = true;
       clearKeepAliveTimer();
+      clearMaxDurationTimer();
       pendingAudio.length = 0;
 
       if (upstreamWs.readyState === WebSocket.OPEN) {
@@ -149,6 +162,23 @@ export function createLiveSttWebSocketServer(): WebSocketServer {
       }
       lastAudioSentAt = Date.now();
       clearKeepAliveTimer();
+      clearMaxDurationTimer();
+      if (!isExemptUser) {
+        maxDurationTimer = setTimeout(() => {
+          if (isClosingUpstream) {
+            return;
+          }
+          sendJsonToClient(clientWs, {
+            type: "error",
+            message: "Live mic session time limit reached (3 minutes).",
+            isFatal: true,
+          });
+          closeUpstreamGracefully();
+          if (clientWs.readyState === WebSocket.OPEN) {
+            clientWs.close(1000, "Session time limit reached");
+          }
+        }, MAX_LIVE_STT_DURATION_MS);
+      }
       keepAliveTimer = setInterval(() => {
         if (isClosingUpstream || upstreamWs.readyState !== WebSocket.OPEN) {
           return;
@@ -219,6 +249,7 @@ export function createLiveSttWebSocketServer(): WebSocketServer {
         case "session.end":
           clearCloseTimer();
           clearKeepAliveTimer();
+          clearMaxDurationTimer();
           if (upstreamWs.readyState === WebSocket.OPEN) {
             upstreamWs.close(1000, "Session ended");
           }
@@ -231,6 +262,7 @@ export function createLiveSttWebSocketServer(): WebSocketServer {
     upstreamWs.on("error", (err: Error) => {
       clearCloseTimer();
       clearKeepAliveTimer();
+      clearMaxDurationTimer();
       sendJsonToClient(clientWs, {
         type: "error",
         message: err.message || "Upstream Sarvam WebSocket error",
@@ -241,6 +273,7 @@ export function createLiveSttWebSocketServer(): WebSocketServer {
     upstreamWs.on("close", (code: number) => {
       clearCloseTimer();
       clearKeepAliveTimer();
+      clearMaxDurationTimer();
       if (clientWs.readyState === WebSocket.OPEN) {
         clientWs.close(safeCloseCode(code), "Upstream closed");
       }

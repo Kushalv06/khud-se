@@ -11,6 +11,7 @@ import { createLiveSttWebSocketServer } from "./ws/liveStt";
 import { createDebateWebSocketServer } from "./ws/debate";
 
 const app = express();
+app.set("trust proxy", 1);
 const port = Number(process.env.PORT) || 4000;
 const mongoUri = process.env.MONGODB_URI;
 const allowedOrigins = (process.env.CLIENT_ORIGIN ?? "http://localhost:5173")

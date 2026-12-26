@@ -3,6 +3,7 @@ import { Types } from "mongoose";
 import { WebSocket, WebSocketServer, type RawData } from "ws";
 import { z } from "zod";
 import { isSarvamConfigured } from "../lib/sarvam";
+import { isRateLimitExemptUser } from "../middleware/rateLimit";
 import {
   evaluateWithPrism,
   getThresholdForStrictness,
@@ -164,6 +165,12 @@ const DECIDED_TO_SKIP_THRESHOLD = 0.7;
 const PRISM_WAIT_MS = 450;
 const STT_KEEPALIVE_INTERVAL_MS = 25_000;
 const FIRST_CLAUSE_MIN_CHARS = 35;
+const MAX_GLOBAL_ACTIVE_CALLS = 15;
+const GUEST_MAX_CALLS = 5;
+const SIGNED_IN_MAX_CALLS_24H = 15;
+const GUEST_MAX_CALL_DURATION_MS = 4 * 60 * 1000;
+const SIGNED_IN_MAX_CALL_DURATION_MS = 5 * 60 * 1000;
+const activeCallByUser = new Map<string, WebSocket>();
 // 20ms of silent 16 kHz mono Int16 PCM (320 samples * 2 bytes = 640 bytes)
 const STT_SILENCE_KEEPALIVE_BASE64 = Buffer.alloc(640).toString("base64");
 
@@ -710,10 +717,11 @@ async function handleConnection(
     voiceId: string | null;
     defaultLang: string;
     strictnessLevel?: number;
+    isGuest?: boolean;
   } | null;
   try {
     user = await User.findById(userId)
-      .select("name voiceId defaultLang strictnessLevel")
+      .select("name voiceId defaultLang strictnessLevel isGuest")
       .lean();
   } catch {
     clientWs.close(1011, "Database error");
@@ -742,6 +750,32 @@ async function handleConnection(
   const sarvamApiKey = process.env.SARVAM_API_KEY as string;
   const ownerUserId = userId;
   const currentUser = user;
+  const isGuestUser = Boolean(currentUser.isGuest);
+  const isExemptUser = isRateLimitExemptUser(ownerUserId);
+
+  if (
+    !isExemptUser &&
+    activeCallByUser.size >= MAX_GLOBAL_ACTIVE_CALLS &&
+    !activeCallByUser.has(ownerUserId)
+  ) {
+    sendJsonToBrowser(clientWs, {
+      type: "error",
+      message: "Server is busy with live calls right now. Try again in a moment.",
+    });
+    clientWs.close(4029, "Server busy");
+    return;
+  }
+
+  const existingCallWs = activeCallByUser.get(ownerUserId);
+  if (existingCallWs && existingCallWs !== clientWs) {
+    if (
+      existingCallWs.readyState === WebSocket.OPEN ||
+      existingCallWs.readyState === WebSocket.CONNECTING
+    ) {
+      existingCallWs.close(1000, "Replaced by new call");
+    }
+  }
+  activeCallByUser.set(ownerUserId, clientWs);
 
   let callStarted = false;
   let sessionInitDone = false;
@@ -757,6 +791,7 @@ async function handleConnection(
   let sttWs: WebSocket | null = null;
   let sttCloseTimer: ReturnType<typeof setTimeout> | null = null;
   let keepAliveTimer: ReturnType<typeof setInterval> | null = null;
+  let maxDurationTimer: ReturnType<typeof setTimeout> | null = null;
   let lastAudioSentAt = Date.now();
   const pendingAudio: Buffer[] = [];
 
@@ -1805,6 +1840,15 @@ async function handleConnection(
       keepAliveTimer = null;
     }
 
+    if (maxDurationTimer !== null) {
+      clearTimeout(maxDurationTimer);
+      maxDurationTimer = null;
+    }
+
+    if (activeCallByUser.get(ownerUserId) === clientWs) {
+      activeCallByUser.delete(ownerUserId);
+    }
+
     if (sttWs) {
       const socket = sttWs;
       sttWs = null;
@@ -1895,12 +1939,60 @@ async function handleConnection(
           startParsed.data.languageCode ?? currentUser.defaultLang
         ) ?? "en-IN";
 
-      openSttSocket();
-      openTtsSocket();
-
       void (async () => {
         try {
           const ownerId = new Types.ObjectId(ownerUserId);
+          if (!isExemptUser) {
+            const existingCallCount = isGuestUser
+              ? await DebateSession.countDocuments({ userId: ownerId })
+              : await DebateSession.countDocuments({
+                  userId: ownerId,
+                  createdAt: { $gte: new Date(Date.now() - 24 * 60 * 60 * 1000) },
+                });
+            const maxCalls = isGuestUser
+              ? GUEST_MAX_CALLS
+              : SIGNED_IN_MAX_CALLS_24H;
+            if (existingCallCount >= maxCalls) {
+              sendJsonToBrowser(clientWs, {
+                type: "error",
+                message: isGuestUser
+                  ? "Demo call limit reached (5 calls). Create a free account to keep going!"
+                  : "Daily call limit reached (15 calls). Try again tomorrow.",
+              });
+              teardown();
+              if (clientWs.readyState === WebSocket.OPEN) {
+                clientWs.close(4029, "Call limit reached");
+              }
+              return;
+            }
+          }
+
+          if (tornDown) {
+            return;
+          }
+
+          if (!isExemptUser) {
+            const maxDurationMs = isGuestUser
+              ? GUEST_MAX_CALL_DURATION_MS
+              : SIGNED_IN_MAX_CALL_DURATION_MS;
+            maxDurationTimer = setTimeout(() => {
+              if (tornDown) {
+                return;
+              }
+              sendJsonToBrowser(clientWs, {
+                type: "error",
+                message: "Call time limit reached.",
+              });
+              teardown();
+              if (clientWs.readyState === WebSocket.OPEN) {
+                clientWs.close(1000, "Call time limit reached");
+              }
+            }, maxDurationMs);
+          }
+
+          openSttSocket();
+          openTtsSocket();
+
           const sevenDaysAgo = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000);
           const [primaryGoal, memoryDocs, recentSpends] = await Promise.all([
             Goal.findOne({ userId: ownerId, isActive: true })

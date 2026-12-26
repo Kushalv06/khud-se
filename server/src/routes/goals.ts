@@ -3,6 +3,7 @@ import { Types } from "mongoose";
 import { SarvamAIError, type SarvamAI } from "sarvamai";
 import { z } from "zod";
 import { requireAuth } from "../middleware/auth";
+import { consumeQuota, isRateLimitExemptUser } from "../middleware/rateLimit";
 import { Goal, toPublicGoal } from "../models/Goal";
 import { DebateSession, toPublicSession } from "../models/DebateSession";
 import { User, toPublicUser } from "../models/User";
@@ -332,6 +333,30 @@ goalsRouter.post(
     const languageCode: SarvamAI.DictateLanguageCode = langParsed.data;
 
     try {
+      const userDoc = await User.findById(req.userId).select("isGuest").lean();
+      if (!userDoc) {
+        res.status(404).json({ error: "User not found" });
+        return;
+      }
+      const isGuest = Boolean(userDoc.isGuest);
+      if (!isRateLimitExemptUser(req.userId)) {
+        const dictateQuota = consumeQuota(
+          "goal_dictate",
+          String(req.userId),
+          isGuest ? 8 : 20,
+          isGuest ? 60 * 60 * 1000 : 24 * 60 * 60 * 1000
+        );
+        if (!dictateQuota.allowed) {
+          res.setHeader("Retry-After", String(dictateQuota.retryAfterSec));
+          res.status(429).json({
+            error: isGuest
+              ? "Demo dictation limit reached (8/hour). Create a free account to continue."
+              : "Daily dictation limit reached (20/24h). Please try again later.",
+          });
+          return;
+        }
+      }
+
       const result = await sarvam.dictate.transcribe({
         file: {
           data: req.body,

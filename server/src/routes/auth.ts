@@ -6,36 +6,35 @@ import { z } from "zod";
 import { User, toPublicUser } from "../models/User";
 import { Goal } from "../models/Goal";
 import { getJwtSecret, requireAuth } from "../middleware/auth";
+import { consumeQuota, createRateLimiter } from "../middleware/rateLimit";
 
 export const authRouter = Router();
 
-const GUEST_RATE_LIMIT_MAX = 25;
-const GUEST_RATE_LIMIT_WINDOW_MS = 60 * 60 * 1000;
-const guestCreationHits = new Map<string, number[]>();
+const HOUR_MS = 60 * 60 * 1000;
+const DAY_MS = 24 * HOUR_MS;
+const GLOBAL_GUEST_MAX_PER_DAY = 250;
 
-function isGuestRateLimited(ip: string): boolean {
-  const now = Date.now();
-  const cutoff = now - GUEST_RATE_LIMIT_WINDOW_MS;
-  const recent = (guestCreationHits.get(ip) ?? []).filter((ts) => ts > cutoff);
-  if (recent.length >= GUEST_RATE_LIMIT_MAX) {
-    guestCreationHits.set(ip, recent);
-    return true;
-  }
-  recent.push(now);
-  guestCreationHits.set(ip, recent);
-  // Opportunistic pruning to keep the map small.
-  if (guestCreationHits.size > 500) {
-    for (const [key, timestamps] of guestCreationHits.entries()) {
-      const alive = timestamps.filter((ts) => ts > cutoff);
-      if (alive.length === 0) {
-        guestCreationHits.delete(key);
-      } else {
-        guestCreationHits.set(key, alive);
-      }
-    }
-  }
-  return false;
-}
+const guestIpLimiter = createRateLimiter({
+  bucketName: "auth_guest_ip",
+  windowMs: HOUR_MS,
+  max: 6,
+  message:
+    "Too many guest demo sessions created from this network. Please try again later or create a free account.",
+});
+
+const registerIpLimiter = createRateLimiter({
+  bucketName: "auth_register_ip",
+  windowMs: HOUR_MS,
+  max: 5,
+  message: "Too many accounts created from this network. Please try again later.",
+});
+
+const loginIpLimiter = createRateLimiter({
+  bucketName: "auth_login_ip",
+  windowMs: 15 * 60 * 1000,
+  max: 20,
+  message: "Too many login attempts. Please wait a few minutes and try again.",
+});
 
 const registerSchema = z.object({
   name: z.string().trim().min(1, "Name is required"),
@@ -72,8 +71,10 @@ const loginSchema = z.object({
   password: z.string().min(1, "Password is required"),
 });
 
-function signAuthToken(userId: string): string {
-  return jwt.sign({ userId }, getJwtSecret(), { expiresIn: "7d" });
+function signAuthToken(userId: string, isGuest = false): string {
+  return jwt.sign({ userId }, getJwtSecret(), {
+    expiresIn: isGuest ? "2h" : "7d",
+  });
 }
 
 function isDuplicateKeyError(err: unknown): boolean {
@@ -85,7 +86,7 @@ function isDuplicateKeyError(err: unknown): boolean {
   );
 }
 
-authRouter.post("/register", async (req: Request, res: Response): Promise<void> => {
+authRouter.post("/register", registerIpLimiter, async (req: Request, res: Response): Promise<void> => {
   const parsed = registerSchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({
@@ -114,7 +115,7 @@ authRouter.post("/register", async (req: Request, res: Response): Promise<void> 
       passwordHash,
     });
 
-    const token = signAuthToken(user._id.toString());
+    const token = signAuthToken(user._id.toString(), true);
     res.status(201).json({
       token,
       user: toPublicUser(user),
@@ -129,7 +130,7 @@ authRouter.post("/register", async (req: Request, res: Response): Promise<void> 
   }
 });
 
-authRouter.post("/login", async (req: Request, res: Response): Promise<void> => {
+authRouter.post("/login", loginIpLimiter, async (req: Request, res: Response): Promise<void> => {
   const parsed = loginSchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({
@@ -157,7 +158,7 @@ authRouter.post("/login", async (req: Request, res: Response): Promise<void> => 
       return;
     }
 
-    const token = signAuthToken(user._id.toString());
+    const token = signAuthToken(user._id.toString(), true);
     res.status(200).json({
       token,
       user: toPublicUser(user),
@@ -168,11 +169,17 @@ authRouter.post("/login", async (req: Request, res: Response): Promise<void> => 
   }
 });
 
-authRouter.post("/guest", async (req: Request, res: Response): Promise<void> => {
-  const clientIp = req.ip || req.socket.remoteAddress || "unknown";
-  if (isGuestRateLimited(clientIp)) {
+authRouter.post("/guest", guestIpLimiter, async (_req: Request, res: Response): Promise<void> => {
+  const globalQuota = consumeQuota(
+    "global_guest",
+    "all",
+    GLOBAL_GUEST_MAX_PER_DAY,
+    DAY_MS
+  );
+  if (!globalQuota.allowed) {
+    res.setHeader("Retry-After", String(globalQuota.retryAfterSec));
     res.status(429).json({
-      error: "Too many guest demo accounts created from this IP. Try again later.",
+      error: "Guest demo capacity is full for today. Please create a free account to continue.",
     });
     return;
   }
@@ -199,7 +206,7 @@ authRouter.post("/guest", async (req: Request, res: Response): Promise<void> => 
       isActive: true,
     });
 
-    const token = signAuthToken(user._id.toString());
+    const token = signAuthToken(user._id.toString(), true);
     res.status(201).json({
       token,
       user: toPublicUser(user),

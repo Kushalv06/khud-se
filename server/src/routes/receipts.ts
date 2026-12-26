@@ -3,6 +3,8 @@ import { Types } from "mongoose";
 import { SarvamAIError } from "sarvamai";
 import { z } from "zod";
 import { requireAuth } from "../middleware/auth";
+import { isRateLimitExemptUser } from "../middleware/rateLimit";
+import { User } from "../models/User";
 import {
   SPEND_CATEGORIES,
   SpendLog,
@@ -212,6 +214,31 @@ receiptsRouter.post(
     const filename = sanitizeFilename(req.headers["x-file-name"], contentType);
 
     try {
+      const userDoc = await User.findById(req.userId).select("isGuest").lean();
+      if (!userDoc) {
+        res.status(404).json({ error: "User not found" });
+        return;
+      }
+      const userId = new Types.ObjectId(req.userId);
+      const isGuest = Boolean(userDoc.isGuest);
+      if (!isRateLimitExemptUser(req.userId)) {
+        const existingScanCount = isGuest
+          ? await SpendLog.countDocuments({ userId })
+          : await SpendLog.countDocuments({
+              userId,
+              createdAt: { $gte: new Date(Date.now() - 24 * 60 * 60 * 1000) },
+            });
+        const maxScans = isGuest ? 5 : 15;
+        if (existingScanCount >= maxScans) {
+          res.status(429).json({
+            error: isGuest
+              ? "Demo limit reached. Create a free account to continue."
+              : "Daily limit reached. Please try again later.",
+          });
+          return;
+        }
+      }
+
       const startJob = await sarvam.docAi.extract({
         file: [
           {
@@ -290,7 +317,6 @@ receiptsRouter.post(
           ? fields.summary.trim().slice(0, 500)
           : `${merchant} — ₹${amount}`;
 
-      const userId = new Types.ObjectId(req.userId);
       const doc = await SpendLog.create({
         userId,
         merchant,

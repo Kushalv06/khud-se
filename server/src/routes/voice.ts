@@ -2,6 +2,7 @@ import express, { Router, type Request, type Response } from "express";
 import { SarvamAIError, type SarvamAI } from "sarvamai";
 import { z } from "zod";
 import { requireAuth } from "../middleware/auth";
+import { consumeQuota, isRateLimitExemptUser } from "../middleware/rateLimit";
 import { User } from "../models/User";
 import { isSarvamConfigured, sarvam } from "../lib/sarvam";
 import { validateWavBuffer } from "../lib/wav";
@@ -9,6 +10,8 @@ import { validateWavBuffer } from "../lib/wav";
 export const voiceRouter = Router();
 
 const MAX_GUEST_CLONED_VOICES = 15;
+const HOUR_MS = 60 * 60 * 1000;
+const DAY_MS = 24 * HOUR_MS;
 
 const SUPPORTED_LANGUAGES = [
   "as-IN",
@@ -151,6 +154,24 @@ voiceRouter.post(
         return;
       }
 
+      if (!isRateLimitExemptUser(user._id.toString())) {
+        const cloneQuota = consumeQuota(
+          "voice_clone",
+          user._id.toString(),
+          user.isGuest ? 2 : 4,
+          DAY_MS
+        );
+        if (!cloneQuota.allowed) {
+          res.setHeader("Retry-After", String(cloneQuota.retryAfterSec));
+          res.status(429).json({
+            error: user.isGuest
+              ? "Demo voice clone limit reached (2/24h). Create a free account to continue."
+              : "Daily voice clone limit reached (4/24h). Please try again later.",
+          });
+          return;
+        }
+      }
+
       const previousVoiceId = user.voiceId;
       const audioBuffer = req.body;
 
@@ -257,6 +278,24 @@ voiceRouter.post("/speak", async (req: Request, res: Response): Promise<void> =>
         error: "No cloned voice found. Record and clone your voice first.",
       });
       return;
+    }
+
+    if (!isRateLimitExemptUser(user._id.toString())) {
+      const speakQuota = consumeQuota(
+        "voice_speak",
+        user._id.toString(),
+        user.isGuest ? 10 : 30,
+        user.isGuest ? HOUR_MS : DAY_MS
+      );
+      if (!speakQuota.allowed) {
+        res.setHeader("Retry-After", String(speakQuota.retryAfterSec));
+        res.status(429).json({
+          error: user.isGuest
+            ? "Demo TTS limit reached (10/hour). Create a free account to continue."
+            : "Daily TTS limit reached (30/24h). Please try again later.",
+        });
+        return;
+      }
     }
 
     const requestPayload: SarvamAI.VoiceCloningRequest = {
