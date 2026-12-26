@@ -1,14 +1,159 @@
-import { Router, type Request, type Response } from "express";
+import express, { Router, type Request, type Response } from "express";
 import { Types } from "mongoose";
+import { SarvamAIError, type SarvamAI } from "sarvamai";
 import { z } from "zod";
 import { requireAuth } from "../middleware/auth";
 import { Goal, toPublicGoal } from "../models/Goal";
 import { DebateSession, toPublicSession } from "../models/DebateSession";
 import { User, toPublicUser } from "../models/User";
 import { MINDFUL_UNLOCK_THRESHOLD, STRICTNESS_THRESHOLDS } from "../lib/prism";
+import { isSarvamConfigured, sarvam } from "../lib/sarvam";
+import { validateWavBuffer } from "../lib/wav";
 
 export const goalsRouter = Router();
 export const sessionsRouter = Router();
+
+const DICTATE_LANGUAGE_CODES = [
+  "auto",
+  "hi-IN",
+  "bn-IN",
+  "kn-IN",
+  "ml-IN",
+  "mr-IN",
+  "or-IN",
+  "pa-IN",
+  "ta-IN",
+  "te-IN",
+  "en-IN",
+  "gu-IN",
+  "as-IN",
+  "ur-IN",
+  "ne-IN",
+  "kok-IN",
+  "ks-IN",
+  "sd-IN",
+  "sa-IN",
+  "sat-IN",
+  "mni-IN",
+  "brx-IN",
+  "mai-IN",
+  "doi-IN",
+] as const;
+
+const dictateLangSchema = z.enum(DICTATE_LANGUAGE_CODES);
+
+const rawGoalWavParser = express.raw({
+  type: "audio/wav",
+  limit: "4mb",
+});
+
+const suggestedGoalStrictSchema = z.object({
+  name: z.string().trim().min(1).max(120),
+  targetAmount: z.number().finite().int().min(1).max(100_000_000),
+});
+
+const llmGoalFallbackSchema = z.object({
+  name: z.string().trim().min(1).max(120).nullable().optional(),
+  targetAmount: z.number().finite().min(1).max(100_000_000).nullable().optional(),
+});
+
+const chatCompletionJsonSchema = z
+  .object({
+    choices: z
+      .array(
+        z.object({
+          message: z
+            .object({
+              content: z.string().nullable().optional(),
+            })
+            .optional(),
+        })
+      )
+      .optional(),
+  })
+  .passthrough();
+
+function stripCodeFences(raw: string): string {
+  const trimmed = raw.trim();
+  const match = /^```(?:json)?\s*([\s\S]*?)\s*```$/i.exec(trimmed);
+  return match ? match[1].trim() : trimmed;
+}
+
+function parseGoalJson(
+  raw: string | null | undefined
+): { name: string; targetAmount: number } | null {
+  if (!raw) {
+    return null;
+  }
+  let parsedJson: unknown;
+  try {
+    parsedJson = JSON.parse(stripCodeFences(raw));
+  } catch {
+    return null;
+  }
+  const loose = llmGoalFallbackSchema.safeParse(parsedJson);
+  if (
+    !loose.success ||
+    !loose.data.name ||
+    typeof loose.data.targetAmount !== "number"
+  ) {
+    return null;
+  }
+  const strict = suggestedGoalStrictSchema.safeParse({
+    name: loose.data.name,
+    targetAmount: Math.round(loose.data.targetAmount),
+  });
+  return strict.success ? strict.data : null;
+}
+
+async function extractGoalFallbackWithChat(
+  cleanText: string
+): Promise<{ name: string; targetAmount: number } | null> {
+  const apiKey = process.env.SARVAM_API_KEY;
+  if (!apiKey || cleanText.trim().length === 0) {
+    return null;
+  }
+
+  try {
+    const response = await fetch("https://api.sarvam.ai/v1/chat/completions", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "api-subscription-key": apiKey,
+      },
+      body: JSON.stringify({
+        model: "sarvam-105b-conversations",
+        messages: [
+          {
+            role: "system",
+            content:
+              'Extract a savings goal from the user text. Reply with ONLY valid JSON: {"name": string | null, "targetAmount": number | null}. targetAmount must be an integer INR amount (convert lakh=100000, thousand/k=1000). Use null if missing.',
+          },
+          {
+            role: "user",
+            content: cleanText.slice(0, 600),
+          },
+        ],
+        stream: false,
+        max_tokens: 120,
+      }),
+      signal: AbortSignal.timeout(8_000),
+    });
+
+    if (!response.ok) {
+      return null;
+    }
+
+    const rawJson: unknown = await response.json();
+    const parsed = chatCompletionJsonSchema.safeParse(rawJson);
+    const content = parsed.success
+      ? parsed.data.choices?.[0]?.message?.content
+      : undefined;
+    return parseGoalJson(content);
+  } catch {
+    return null;
+  }
+}
 
 const SUPPORTED_VOICE_LANGS = [
   "en-IN",
@@ -144,6 +289,107 @@ goalsRouter.post("/", async (req: Request, res: Response): Promise<void> => {
     res.status(500).json({ error: "Failed to create goal" });
   }
 });
+
+goalsRouter.post(
+  "/dictate",
+  rawGoalWavParser,
+  async (req: Request, res: Response): Promise<void> => {
+    if (!isSarvamConfigured()) {
+      res.status(500).json({ error: "SARVAM_API_KEY is not configured" });
+      return;
+    }
+
+    if (!Buffer.isBuffer(req.body)) {
+      res.status(400).json({
+        error: "Request body must be a non-empty audio/wav buffer",
+      });
+      return;
+    }
+
+    const wavCheck = validateWavBuffer(req.body, {
+      minSeconds: 1,
+      maxSeconds: 30,
+    });
+    if (!wavCheck.ok) {
+      res.status(400).json({ error: wavCheck.error });
+      return;
+    }
+
+    const rawLang = req.headers["x-voice-language"];
+    const normalizedLang =
+      typeof rawLang === "string" && rawLang.trim().length > 0
+        ? rawLang.trim() === "od-IN"
+          ? "or-IN"
+          : rawLang.trim()
+        : "auto";
+    const langParsed = dictateLangSchema.safeParse(normalizedLang);
+    if (!langParsed.success) {
+      res.status(400).json({
+        error: `Unsupported dictation language: ${normalizedLang}`,
+      });
+      return;
+    }
+    const languageCode: SarvamAI.DictateLanguageCode = langParsed.data;
+
+    try {
+      const result = await sarvam.dictate.transcribe({
+        file: {
+          data: req.body,
+          filename: "goal-dictate.wav",
+          contentType: "audio/wav",
+          contentLength: req.body.length,
+        },
+        language_code: languageCode,
+        output_rules:
+          'Extract a savings goal from the speaker\'s casual Indian speech (remove filler words). Return ONLY valid JSON: {"name": string | null (concise savings goal title, max 80 chars), "targetAmount": integer | null (INR amount; convert lakh=100000, thousand/k=1000)}. Write null for any field not clearly stated.',
+      });
+
+      const cleanText = (result.text ?? result.transcript ?? "").trim();
+      let suggestedGoal = parseGoalJson(result.output?.text);
+
+      if (!suggestedGoal && cleanText.length > 0) {
+        suggestedGoal = await extractGoalFallbackWithChat(cleanText);
+      }
+
+      if (!suggestedGoal) {
+        res.status(200).json({
+          cleanText,
+          suggestedGoal: null,
+          warning:
+            cleanText.length === 0
+              ? "No clear speech was detected. Try speaking closer to the mic."
+              : "Could not detect both a goal name and a ₹ target amount. Say something like 'Save 50000 for a laptop' or fill the fields manually.",
+        });
+        return;
+      }
+
+      res.status(200).json({
+        cleanText,
+        suggestedGoal,
+        ...(result.degraded
+          ? { warning: `Dictation cleanup degraded (${result.degraded}); used fallback parsing.` }
+          : {}),
+      });
+    } catch (err) {
+      if (err instanceof SarvamAIError) {
+        console.error("Sarvam Dictate API error:", err.statusCode);
+        res.status(200).json({
+          cleanText: "",
+          suggestedGoal: null,
+          warning:
+            "Voice dictation service returned an error. Please try again or type your goal.",
+        });
+        return;
+      }
+      console.error("Goal dictate error:", err);
+      res.status(200).json({
+        cleanText: "",
+        suggestedGoal: null,
+        warning: "Could not process voice dictation right now. Please try again.",
+      });
+    }
+  }
+);
 
 goalsRouter.patch("/strictness", async (req: Request, res: Response): Promise<void> => {
   const parsed = strictnessSchema.safeParse(req.body);
