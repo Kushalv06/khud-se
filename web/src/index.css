@@ -69,7 +69,7 @@
   background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 240 240' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.82' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='1'/%3E%3C/svg%3E");
   background-repeat: repeat;
   background-size: 200px 200px;
-  opacity: 0.032;
+  opacity: 0.028;
 }
 
 /* Editorial card surface with layered soft shadows */
@@ -86,6 +86,55 @@
   box-shadow:
     0 1px 2px rgba(20, 21, 23, 0.04),
     0 10px 24px -12px rgba(20, 21, 23, 0.12);
+}
+
+.khudse-stage {
+  background: linear-gradient(180deg, #F8F7F4 0%, #EFECE4 100%);
+  border: 1px solid #E6E3DC;
+  box-shadow:
+    0 1px 2px rgba(20, 21, 23, 0.03),
+    0 20px 50px -24px rgba(20, 21, 23, 0.12);
+}
+
+/* Whisper-light per-stage atmospheric washes rooted in KhudSe's warm paper palette */
+.khudse-stage-sage {
+  background: linear-gradient(165deg, #F2F7F4 0%, #E7F0EC 55%, #EFF3F0 100%);
+  border: 1px solid #DDE6E0;
+  box-shadow:
+    0 1px 2px rgba(20, 21, 23, 0.03),
+    0 22px 54px -26px rgba(27, 77, 62, 0.18);
+}
+
+.khudse-stage-linen {
+  background: linear-gradient(165deg, #FBF9F5 0%, #F2EDE2 100%);
+  border: 1px solid #E6E0D3;
+  box-shadow:
+    0 1px 2px rgba(20, 21, 23, 0.03),
+    0 20px 48px -26px rgba(20, 21, 23, 0.12);
+}
+
+.khudse-stage-amber {
+  background: linear-gradient(165deg, #FBF7EF 0%, #F3E9D8 100%);
+  border: 1px solid #E8DEC9;
+  box-shadow:
+    0 1px 2px rgba(20, 21, 23, 0.03),
+    0 20px 48px -26px rgba(120, 82, 34, 0.12);
+}
+
+.khudse-stage-stone {
+  background: linear-gradient(165deg, #F4F5F6 0%, #E9ECEE 100%);
+  border: 1px solid #DCE0E3;
+  box-shadow:
+    0 1px 2px rgba(20, 21, 23, 0.03),
+    0 20px 50px -26px rgba(20, 21, 23, 0.14);
+}
+
+.khudse-browser {
+  background-color: #FCFBF9;
+  border: 1px solid #E2DFD7;
+  box-shadow:
+    0 1px 3px rgba(20, 21, 23, 0.04),
+    0 24px 48px -20px rgba(20, 21, 23, 0.14);
 }
 
 .tabular-nums {

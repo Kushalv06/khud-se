@@ -426,3 +426,67 @@ export function CheckCircleIcon({ className = "h-4 w-4" }: IconProps) {
   );
 }
 
+export function KhudSeMark({ className = "h-4 w-4" }: IconProps) {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      fill="none"
+      className={className}
+      aria-hidden="true"
+    >
+      {/* Left solid pause bar */}
+      <rect x="4.5" y="5" width="3.5" height="14" rx="1.75" fill="currentColor" />
+      {/* Right pause bar gently echoing outward */}
+      <path
+        d="M11.5 6.2C14.2 7.6 15.5 9.6 15.5 12C15.5 14.4 14.2 16.4 11.5 17.8"
+        stroke="currentColor"
+        strokeWidth="2.4"
+        strokeLinecap="round"
+      />
+      <path
+        d="M16.2 4.5C19.4 6.5 21 9.1 21 12C21 14.9 19.4 17.5 16.2 19.5"
+        stroke="currentColor"
+        strokeWidth="1.9"
+        strokeLinecap="round"
+        strokeOpacity="0.6"
+      />
+    </svg>
+  );
+}
+
+export function CursorPointerIcon({ className = "h-5 w-5" }: IconProps) {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      fill="none"
+      className={className}
+      aria-hidden="true"
+    >
+      <path
+        d="M5.5 3.2L18.8 12.1L12.6 13.4L15.3 19.4L12.9 20.5L10.2 14.5L5.5 18.2V3.2Z"
+        fill="#141517"
+        stroke="#FCFBF9"
+        strokeWidth="1.6"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
+export function ChevronDownIcon({ className = "h-3 w-3" }: IconProps) {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      className={className}
+      aria-hidden="true"
+    >
+      <path d="m6 9 6 6 6-6" />
+    </svg>
+  );
+}
+

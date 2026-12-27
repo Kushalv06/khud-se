@@ -17,7 +17,8 @@ import {
   MINDFUL_UNLOCK_THRESHOLD,
   VOICE_LANGUAGE_OPTIONS,
 } from "../lib/languages";
-import { useScrollReveal } from "../hooks/useScrollReveal";
+import { useI18n } from "../i18n/I18nContext";
+import { Reveal } from "./MotionPrimitives";
 import { MicIcon, PlayIcon, TrashIcon } from "./Icons";
 
 const TOP_LANG_PILLS = [
@@ -30,7 +31,7 @@ const TOP_LANG_PILLS = [
 
 const TELEPROMPTER_SCRIPTS: Partial<Record<string, string>> = {
   "en-IN":
-    "Wait, seriously? Pause for ten seconds and think. Do you actually need to spend that money today, or are you just bored and scrolling again? Your future self is going to thank you for closing this app right now!",
+    "Wait, seriously? Pause for ten seconds and think. Do you actually need to spend that money today, or are you just bored and scrolling again? Your inner voice is going to thank you for closing this app right now!",
   "hi-IN":
     "रुक जाओ, सच में? दस सेकंड रुको और सोचो! क्या तुम्हें आज वाकई इस चीज़ की ज़रूरत है, या बस बोर होकर स्क्रॉल कर रहे हो? अभी ये ऐप बंद कर दो, बाद वाला तुम खुद को शुक्रिया कहेगा!",
   "kn-IN":
@@ -41,7 +42,7 @@ const TONE_STOPS = [
   {
     level: 1,
     label: "Soft",
-    desc: "Warm, gentle check-in from an encouraging future self.",
+    desc: "Warm, gentle check-in from a calm, encouraging inner voice.",
   },
   {
     level: 2,
@@ -51,7 +52,7 @@ const TONE_STOPS = [
   {
     level: 3,
     label: "Real",
-    desc: "Honest, emotionally connected older self. A balanced mirror.",
+    desc: "Honest, grounded inner voice. A balanced mirror.",
   },
   {
     level: 4,
@@ -94,7 +95,7 @@ export function VoiceStudioSection({
   onUserUpdate,
   onRequireAuth,
 }: VoiceStudioSectionProps) {
-  const { ref, isVisible } = useScrollReveal<HTMLElement>(0.1);
+  const { t } = useI18n();
   const [cloneLang, setCloneLang] = useState("en-IN");
   const [showAllLangs, setShowAllLangs] = useState(false);
   const [consentChecked, setConsentChecked] = useState(false);
@@ -433,34 +434,28 @@ export function VoiceStudioSection({
     TELEPROMPTER_SCRIPTS[cloneLang] ?? TELEPROMPTER_SCRIPTS["en-IN"] ?? "";
 
   return (
-    <section
-      id="voice-studio"
-      ref={ref}
-      className={`py-24 sm:py-32 reveal-section ${
-        isVisible ? "is-visible" : ""
-      }`}
-    >
-      <div className="mx-auto max-w-5xl px-5 sm:px-8">
-        <div className="mx-auto max-w-2xl text-center">
-          <h2 className="font-serif text-[2.6rem] leading-[1.08] tracking-[-0.02em] text-[#141517] sm:text-6xl">
-            Sound like yourself. Not a lecture.
+    <section id="voice-studio" className="py-20 sm:py-28">
+      <div className="mx-auto max-w-6xl px-5 sm:px-8">
+        <Reveal className="mx-auto max-w-2xl text-center">
+          <h2 className="font-serif text-[2.45rem] font-normal leading-[1.08] tracking-[-0.025em] text-[#141517] sm:text-5xl">
+            {t.studio.title}
           </h2>
-          <p className="mt-3 text-base text-[#57534E] sm:text-lg">
-            Clone your voice in 12 seconds. Choose how honest Future You should
-            be.
+          <p className="mt-3 text-sm text-[#57534E] sm:text-base">
+            {t.studio.subtitle}
           </p>
-        </div>
+        </Reveal>
 
-        <div className="khudse-card mt-10 grid overflow-hidden rounded-[28px] lg:grid-cols-2">
+        <Reveal delay={0.1} className="khudse-stage-linen mt-10 rounded-[32px] p-3 sm:p-4">
+        <div className="khudse-browser grid overflow-hidden rounded-[24px] lg:grid-cols-2">
           {/* Left: Voice Studio */}
           <div className="space-y-5 p-6 sm:p-8 lg:border-r lg:border-[#E6E3DC]">
             <div className="flex items-center justify-between gap-2">
               <h3 className="text-lg font-semibold tracking-tight text-[#141517]">
-                Voice Studio
+                {t.studio.voiceStudioTitle}
               </h3>
               {user?.voiceId && (
                 <span className="rounded-full bg-[#E8F3EE] px-2.5 py-1 text-[11px] font-medium text-[#1B4D3E]">
-                  Voice ready
+                  {t.studio.voiceReady}
                 </span>
               )}
             </div>
@@ -555,7 +550,7 @@ export function VoiceStudioSection({
                   <span>
                     {countdown !== null
                       ? `Starting in ${countdown}...`
-                      : "Start 12s Recording"}
+                      : t.studio.startRecording}
                   </span>
                 </button>
               ) : (
@@ -617,12 +612,12 @@ export function VoiceStudioSection({
             )}
           </div>
 
-          {/* Right: Future You Tone */}
+          {/* Right: Inner Voice Tone */}
           <div className="flex flex-col justify-between space-y-6 border-t border-[#E6E3DC] p-6 sm:p-8 lg:border-t-0">
             <div className="space-y-6">
               <div className="flex items-center justify-between">
                 <h3 className="text-lg font-semibold tracking-tight text-[#141517]">
-                  Future You Tone
+                  {t.studio.toneTitle}
                 </h3>
                 {toneSaving && (
                   <span className="text-[11px] text-[#78716C]">Saving…</span>
@@ -643,7 +638,7 @@ export function VoiceStudioSection({
                     value={strictness}
                     disabled={toneSaving}
                     onChange={(e) => void handleToneChange(Number(e.target.value))}
-                    aria-label="Future You tone level"
+                    aria-label="Inner Voice tone level"
                     className="tone-slider w-full"
                   />
                   <div className="mt-3 flex items-center justify-between text-xs font-medium">
@@ -675,7 +670,7 @@ export function VoiceStudioSection({
               <div className="flex items-center justify-center gap-2 text-xs text-[#57534E]">
                 <span className="h-2 w-2 rounded-full bg-[#1B4D3E]" />
                 <span>
-                  Tone only. Awareness target stays a fair{" "}
+                  {t.studio.toneNote}{" "}
                   <span className="font-mono font-medium tabular-nums text-[#141517]">
                     {MINDFUL_UNLOCK_THRESHOLD}%
                   </span>
@@ -697,8 +692,8 @@ export function VoiceStudioSection({
                 <PlayIcon className="h-3.5 w-3.5" />
                 <span>
                   {previewLoading
-                    ? "Synthesizing preview…"
-                    : "Preview My Cloned Voice"}
+                    ? t.studio.synthesizing
+                    : t.studio.previewVoice}
                 </span>
               </button>
 
@@ -719,6 +714,7 @@ export function VoiceStudioSection({
             </div>
           </div>
         </div>
+        </Reveal>
       </div>
     </section>
   );

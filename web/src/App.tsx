@@ -19,8 +19,9 @@ import { PcmPlayer, type AiMood } from "./lib/pcmPlayer";
 import { getThresholdForLevel } from "./lib/languages";
 import { Navbar } from "./components/Navbar";
 import { AuthModal } from "./components/AuthModal";
-import { AcousticRings } from "./components/AcousticRings";
-import { VoiceOrbCanvas } from "./components/VoiceOrbCanvas";
+import { HeroDemoStage } from "./components/HeroDemoStage";
+import { Reveal } from "./components/MotionPrimitives";
+import { useI18n } from "./i18n/I18nContext";
 import {
   CheckoutPlayground,
   type VerdictBannerState,
@@ -36,12 +37,7 @@ import {
 import { VoiceStudioSection } from "./components/VoiceStudioSection";
 import { VaultBentoSection } from "./components/VaultBentoSection";
 import { ExtensionBanner } from "./components/ExtensionBanner";
-import {
-  ArrowDownIcon,
-  ArrowRightIcon,
-  GlobeIcon,
-  VaultIcon,
-} from "./components/Icons";
+import { ArrowRightIcon } from "./components/Icons";
 
 const WS_DEBATE_URL = `${WS_BASE}/ws/debate`;
 
@@ -87,6 +83,7 @@ type ServerDebateEvent =
         clearReasoning: number;
         notDismissive: number;
       };
+      leaningToSkip?: boolean;
     }
   | {
       type: "memory_recall";
@@ -112,6 +109,7 @@ function getErrorMessage(err: unknown): string {
 }
 
 export default function App() {
+  const { t } = useI18n();
   // Auth state
   const [token, setToken] = useState<string | null>(() =>
     localStorage.getItem(TOKEN_STORAGE_KEY)
@@ -757,6 +755,7 @@ export default function App() {
             isImpulseProbability: msg.isImpulseProbability,
             excuseType: msg.excuseType,
             breakdown: msg.breakdown,
+            leaningToSkip: msg.leaningToSkip,
           });
           break;
         case "memory_recall":
@@ -915,91 +914,51 @@ export default function App() {
         {/* Section 1: Hero */}
         <section
           id="top"
-          className="relative flex min-h-[calc(100vh-4rem)] flex-col items-center justify-center overflow-hidden px-5 py-16 text-center sm:px-8 sm:py-20"
+          className="relative px-5 pb-16 pt-28 text-center sm:px-8 sm:pb-24 sm:pt-32"
         >
-          <AcousticRings className="absolute inset-0 -z-10" />
+          <div className="mx-auto max-w-5xl">
+            <Reveal y={14}>
+              <h1 className="mx-auto max-w-3xl font-serif text-[2.75rem] font-normal leading-[1.04] tracking-[-0.03em] text-[#141517] sm:text-[4.25rem]">
+                {t.hero.titleLine1}
+                <br />
+                <span className="text-[#57534E]">{t.hero.titlePrefix2} </span>
+                <em className="font-serif italic text-[#1B4D3E]">
+                  {t.hero.titleAccent}
+                </em>
+              </h1>
 
-          <h1 className="mx-auto max-w-4xl font-serif text-[3rem] font-normal leading-[1.05] tracking-[-0.03em] text-[#141517] sm:text-7xl lg:text-[5rem]">
-            Before you click Buy,
-            <br />
-            hear from{" "}
-            <em className="font-serif italic text-[#1B4D3E]">
-              your future self.
-            </em>
-          </h1>
+              <p className="mx-auto mt-4 max-w-xl text-sm leading-relaxed text-[#57534E] sm:text-base">
+                {t.hero.subtitle}
+              </p>
 
-          <p className="mx-auto mt-5 max-w-xl text-base leading-relaxed text-[#57534E] sm:text-lg">
-            A live call in your own cloned voice that pauses impulse buys before
-            regret hits.
-          </p>
+              <div className="mt-7 flex flex-wrap items-center justify-center gap-3">
+                <button
+                  type="button"
+                  disabled={authLoading}
+                  onClick={() => void handleTryLiveDemo()}
+                  className="inline-flex items-center gap-2 rounded-full bg-[#141517] px-6 py-3 text-sm font-medium text-[#FCFBF9] khudse-pill-shadow transition-all hover:bg-[#1B4D3E] disabled:opacity-60"
+                >
+                  <span>
+                    {authLoading ? t.nav.starting : t.hero.ctaPrimary}
+                  </span>
+                  <ArrowRightIcon className="h-4 w-4" />
+                </button>
 
-          <div className="mt-8 flex flex-wrap items-center justify-center gap-3">
-            <button
-              type="button"
-              disabled={authLoading}
-              onClick={() => void handleTryLiveDemo()}
-              className="inline-flex items-center gap-2 rounded-full bg-[#141517] px-6 py-3 text-sm font-medium text-[#FCFBF9] khudse-pill-shadow transition-all hover:bg-[#1B4D3E] disabled:opacity-60"
-            >
-              <span>{authLoading ? "Starting…" : "Try Live Demo"}</span>
-              <ArrowRightIcon className="h-4 w-4" />
-            </button>
+                <a
+                  href="#voice-studio"
+                  className="inline-flex items-center rounded-full border border-[#E6E3DC] bg-[#FCFBF9] px-6 py-3 text-sm font-medium text-[#141517] khudse-pill-shadow transition-colors hover:bg-[#EFECE5]"
+                >
+                  {t.hero.ctaSecondary}
+                </a>
+              </div>
 
-            <a
-              href="#voice-studio"
-              className="inline-flex items-center rounded-full border border-[#E6E3DC] bg-[#FCFBF9] px-6 py-3 text-sm font-medium text-[#141517] khudse-pill-shadow transition-colors hover:bg-[#EFECE5]"
-            >
-              Clone Your Voice · 12s
-            </a>
+              <p className="mt-4 text-xs text-[#78716C]">{t.hero.metaNote}</p>
+            </Reveal>
+
+            <Reveal delay={0.12}>
+              <HeroDemoStage />
+            </Reveal>
           </div>
-
-          {/* Floating Hero Orb flanked by frosted pills */}
-          <div className="relative mt-12 flex flex-col items-center justify-center gap-5 sm:mt-14 sm:flex-row sm:gap-8">
-            <div className="hidden items-center gap-2 rounded-full border border-[#E6E3DC] bg-[#FCFBF9]/90 px-4 py-2 text-xs font-medium text-[#141517] backdrop-blur-sm khudse-pill-shadow sm:inline-flex">
-              <GlobeIcon className="h-4 w-4 text-[#1B4D3E]" />
-              <span>12 Indian Languages</span>
-            </div>
-
-            <div className="animate-float-gentle">
-              <VoiceOrbCanvas
-                mode="hero"
-                mood="CALM"
-                aiLevel={0}
-                micLevel={0}
-                isAiSpeaking={false}
-                isUserSpeaking={false}
-                size={236}
-              />
-            </div>
-
-            <div className="hidden items-center gap-2 rounded-full border border-[#E6E3DC] bg-[#FCFBF9]/90 px-4 py-2 text-xs font-medium text-[#141517] backdrop-blur-sm khudse-pill-shadow sm:inline-flex">
-              <VaultIcon className="h-4 w-4 text-[#1B4D3E]" />
-              <span className="font-mono tabular-nums">
-                ₹{stats.totalSaved.toLocaleString("en-IN")} Saved
-              </span>
-            </div>
-
-            {/* Mobile pill pair */}
-            <div className="flex flex-wrap items-center justify-center gap-2.5 sm:hidden">
-              <span className="inline-flex items-center gap-1.5 rounded-full border border-[#E6E3DC] bg-[#FCFBF9]/90 px-3.5 py-1.5 text-xs font-medium text-[#141517]">
-                <GlobeIcon className="h-3.5 w-3.5 text-[#1B4D3E]" />
-                12 Indian Languages
-              </span>
-              <span className="inline-flex items-center gap-1.5 rounded-full border border-[#E6E3DC] bg-[#FCFBF9]/90 px-3.5 py-1.5 text-xs font-medium text-[#141517]">
-                <VaultIcon className="h-3.5 w-3.5 text-[#1B4D3E]" />
-                <span className="font-mono tabular-nums">
-                  ₹{stats.totalSaved.toLocaleString("en-IN")} Saved
-                </span>
-              </span>
-            </div>
-          </div>
-
-          <a
-            href="#playground"
-            className="mt-10 inline-flex items-center gap-1.5 text-xs font-medium text-[#78716C] transition-colors hover:text-[#141517]"
-          >
-            <span>Scroll to try a live checkout</span>
-            <ArrowDownIcon />
-          </a>
         </section>
 
         {/* Section 2: Embedded Checkout Playground */}

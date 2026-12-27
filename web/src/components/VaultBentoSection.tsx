@@ -18,8 +18,10 @@ import {
   encodeWavFromPcm16,
   trimAndNormalizePcm16,
 } from "../lib/wavEncoder";
-import { useScrollReveal } from "../hooks/useScrollReveal";
-import { MicIcon, ReceiptIcon, TrashIcon, UploadIcon } from "./Icons";
+import { useI18n } from "../i18n/I18nContext";
+import { Reveal } from "./MotionPrimitives";
+import { ReceiptScanDemo } from "./ReceiptScanDemo";
+import { CheckCircleIcon, MicIcon, ReceiptIcon, TrashIcon, UploadIcon } from "./Icons";
 
 interface VaultBentoSectionProps {
   token: string | null;
@@ -64,7 +66,7 @@ export function VaultBentoSection({
   onGoalsUpdated,
   onRequireAuth,
 }: VaultBentoSectionProps) {
-  const { ref, isVisible } = useScrollReveal<HTMLElement>(0.1);
+  const { t } = useI18n();
 
   // Goal & Dictate state
   const [showManualForm, setShowManualForm] = useState(false);
@@ -338,34 +340,28 @@ export function VaultBentoSection({
     .slice(0, 3);
 
   return (
-    <section
-      id="vault"
-      ref={ref}
-      className={`py-24 sm:py-32 reveal-section ${
-        isVisible ? "is-visible" : ""
-      }`}
-    >
-      <div className="mx-auto max-w-5xl px-5 sm:px-8">
-        <div className="mx-auto max-w-2xl text-center">
-          <h2 className="font-serif text-[2.6rem] leading-[1.08] tracking-[-0.02em] text-[#141517] sm:text-6xl">
-            Watch every pause add up.
+    <section id="vault" className="py-20 sm:py-28">
+      <div className="mx-auto max-w-6xl px-5 sm:px-8">
+        <Reveal className="mx-auto max-w-2xl text-center">
+          <h2 className="font-serif text-[2.45rem] font-normal leading-[1.08] tracking-[-0.025em] text-[#141517] sm:text-5xl">
+            {t.vault.title}
           </h2>
-          <p className="mt-3 text-base text-[#57534E] sm:text-lg">
-            Speak a goal, cool off for 24 hours, or drop a UPI screenshot.
+          <p className="mt-3 text-sm text-[#57534E] sm:text-base">
+            {t.vault.subtitle}
           </p>
-        </div>
+        </Reveal>
 
         {/* Asymmetric 3-card Swiss bento grid */}
-        <div className="mt-10 grid gap-5 lg:grid-cols-2">
+        <Reveal delay={0.1} className="mt-10 grid gap-5 lg:grid-cols-2">
           {/* Top wide card: Active Goal + Sarvam Dictate */}
           <div className="khudse-card rounded-[26px] p-6 sm:p-8 lg:col-span-2">
             <div className="flex flex-col justify-between gap-6 sm:flex-row sm:items-center">
               <div className="space-y-1.5">
                 <p className="text-xs font-medium text-[#78716C]">
-                  Active Goal · What Future You defends on every call
+                  {t.vault.activeGoalLabel}
                 </p>
                 <h3 className="text-2xl font-semibold tracking-tight text-[#141517]">
-                  {activeGoal ? activeGoal.name : "No goal set yet"}
+                  {activeGoal ? activeGoal.name : t.vault.noGoal}
                 </h3>
                 {activeGoal ? (
                   <p className="text-sm text-[#57534E]">
@@ -395,7 +391,7 @@ export function VaultBentoSection({
                   >
                     <MicIcon className="h-4 w-4" />
                     <span>
-                      {dictateLoading ? "Parsing goal…" : "Speak a New Goal"}
+                      {dictateLoading ? "Parsing goal…" : t.vault.speakGoal}
                     </span>
                   </button>
                 ) : (
@@ -415,7 +411,7 @@ export function VaultBentoSection({
                     onClick={() => setShowManualForm((v) => !v)}
                     className="font-medium text-[#1B4D3E] underline underline-offset-4 hover:text-[#143B2F]"
                   >
-                    {showManualForm ? "Hide" : "Type instead"}
+                    {showManualForm ? "Hide" : t.vault.typeInstead}
                   </button>
                 </div>
               </div>
@@ -503,19 +499,14 @@ export function VaultBentoSection({
             <div>
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h3 className="text-lg font-semibold tracking-tight text-[#141517]">
-                  24h Cool-Off Vault
+                  {t.vault.vaultTitle}
                 </h3>
                 <span className="rounded-full bg-[#E8F3EE] px-3 py-1 font-mono text-xs font-medium tabular-nums text-[#1B4D3E]">
                   ₹{stats.totalSaved.toLocaleString("en-IN")} Saved
                 </span>
               </div>
               <p className="mt-1.5 text-xs leading-relaxed text-[#57534E]">
-                Skipped or paused orders rest here for 24 hours so urges cool
-                off, and every finished call is saved to{" "}
-                <span className="font-medium text-[#141517]">
-                  semantic memory
-                </span>{" "}
-                so Future You recognizes repeat patterns next time.
+                {t.vault.vaultDesc}
               </p>
 
               <div className="mt-4 inline-flex rounded-full border border-[#E6E3DC] bg-[#F2F0EA] p-0.5 text-xs font-medium">
@@ -539,7 +530,7 @@ export function VaultBentoSection({
                       : "text-[#57534E] hover:text-[#141517]"
                   }`}
                 >
-                  Recent Calls ({recentSessions.length})
+                  {t.vault.recentCalls} ({recentSessions.length})
                 </button>
               </div>
 
@@ -609,27 +600,52 @@ export function VaultBentoSection({
 
           {/* Bottom-right: UPI & Receipt Scanner (Sarvam Document AI) */}
           <div className="khudse-card flex flex-col justify-between rounded-[26px] p-6 sm:p-7">
-            <div>
+            <div className="space-y-4">
               <div className="flex items-center justify-between gap-2">
-                <h3 className="text-lg font-semibold tracking-tight text-[#141517]">
-                  UPI & Receipt Scanner
-                </h3>
-                <ReceiptIcon className="h-4 w-4 text-[#78716C]" />
+                <div className="space-y-1">
+                  <span className="inline-flex items-center gap-1 rounded-full border border-[#E8DEC9] bg-[#FBF7EF] px-2.5 py-0.5 text-[10px] font-medium text-[#7C5B2C]">
+                    <ReceiptIcon className="h-3 w-3" />
+                    <span>{t.vault.receiptChip}</span>
+                  </span>
+                  <h3 className="text-lg font-semibold tracking-tight text-[#141517]">
+                    {t.vault.receiptTitle}
+                  </h3>
+                </div>
+                <ReceiptIcon className="h-4 w-4 shrink-0 text-[#78716C]" />
               </div>
-              <p className="mt-1.5 text-xs leading-relaxed text-[#57534E]">
-                <span className="font-medium text-[#141517]">
-                  When to use it:
-                </span>{" "}
-                After paying a food bill, shopping order, or UPI transfer.
-              </p>
-              <p className="mt-1 text-xs leading-relaxed text-[#57534E]">
-                <span className="font-medium text-[#141517]">
-                  What happens:
-                </span>{" "}
-                Sarvam Document AI extracts the merchant, ₹ amount, and
-                category, adds it to your 7-day total, and Future You brings up
-                that real spend during your next live call.
-              </p>
+
+              <ul className="space-y-1.5 text-xs text-[#57534E]">
+                {[
+                  t.vault.receiptBullet1,
+                  t.vault.receiptBullet2,
+                  t.vault.receiptBullet3,
+                ].map((line) => (
+                  <li key={line} className="flex items-start gap-2">
+                    <CheckCircleIcon className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#1B4D3E]" />
+                    <span>{line}</span>
+                  </li>
+                ))}
+              </ul>
+
+              <ReceiptScanDemo />
+
+              <div className="flex flex-wrap items-center gap-1.5 text-[10px] font-medium text-[#57534E]">
+                <span className="rounded-full border border-[#E6E3DC] bg-[#F6F5F1] px-2.5 py-0.5 text-[#141517]">
+                  {t.vault.receiptFlow1}
+                </span>
+                <span aria-hidden="true" className="text-[#A39E93]">
+                  ›
+                </span>
+                <span className="rounded-full border border-[#E6E3DC] bg-[#F6F5F1] px-2.5 py-0.5 text-[#141517]">
+                  {t.vault.receiptFlow2}
+                </span>
+                <span aria-hidden="true" className="text-[#A39E93]">
+                  ›
+                </span>
+                <span className="rounded-full bg-[#141517] px-2.5 py-0.5 text-[#FCFBF9]">
+                  {t.vault.receiptFlow3}
+                </span>
+              </div>
 
               <div
                 onDragOver={(e) => {
@@ -647,7 +663,7 @@ export function VaultBentoSection({
                     fileInputRef.current?.click();
                   }
                 }}
-                className={`mt-4 flex cursor-pointer flex-col items-center justify-center rounded-2xl border border-dashed px-4 py-6 text-center transition-colors ${
+                className={`flex cursor-pointer flex-col items-center justify-center rounded-2xl border border-dashed px-4 py-5 text-center transition-colors ${
                   isDragging
                     ? "border-[#1B4D3E] bg-[#E8F3EE]"
                     : "border-[#D6D2C9] bg-[#F6F5F1] hover:border-[#1B4D3E]/60 hover:bg-[#F1EFE9]"
@@ -662,10 +678,8 @@ export function VaultBentoSection({
                   className="hidden"
                 />
                 <UploadIcon className="h-5 w-5 text-[#1B4D3E]" />
-                <p className="mt-2 text-xs font-medium text-[#141517]">
-                  {scanning
-                    ? "Scanning with Document AI…"
-                    : "Drop UPI screenshot or bill PDF"}
+                <p className="mt-1.5 text-xs font-medium text-[#141517]">
+                  {scanning ? t.vault.scanning : t.vault.dropPrompt}
                 </p>
                 <p className="mt-0.5 text-[11px] text-[#78716C]">
                   Sarvam Document AI · PNG, JPEG, PDF
@@ -725,7 +739,7 @@ export function VaultBentoSection({
             <div className="mt-5 flex items-center gap-2 border-t border-[#E6E3DC] pt-3.5 text-xs text-[#57534E]">
               <span className="h-2 w-2 rounded-full bg-[#1B4D3E]" />
               <span>
-                Last 7 days (
+                {t.vault.last7Days} (
                 <span className="font-mono font-medium tabular-nums text-[#141517]">
                   ₹{last7DaysTotal.toLocaleString("en-IN")}
                 </span>
@@ -733,7 +747,7 @@ export function VaultBentoSection({
               </span>
             </div>
           </div>
-        </div>
+        </Reveal>
       </div>
     </section>
   );
