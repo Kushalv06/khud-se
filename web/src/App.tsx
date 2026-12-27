@@ -37,7 +37,7 @@ import {
 import { VoiceStudioSection } from "./components/VoiceStudioSection";
 import { VaultBentoSection } from "./components/VaultBentoSection";
 import { ExtensionBanner } from "./components/ExtensionBanner";
-import { ArrowRightIcon } from "./components/Icons";
+import { ArrowRightIcon, CloseIcon, KhudSeMark, PhoneCallIcon } from "./components/Icons";
 
 const WS_DEBATE_URL = `${WS_BASE}/ws/debate`;
 
@@ -138,6 +138,10 @@ export default function App() {
   const [startLang, setStartLang] = useState("en-IN");
   const [voiceMode, setVoiceMode] = useState<VoiceMode>("bulbul");
   const [initialCustomItem, setInitialCustomItem] = useState<{
+    item: string;
+    price: number;
+  } | null>(null);
+  const [extensionCall, setExtensionCall] = useState<{
     item: string;
     price: number;
   } | null>(null);
@@ -244,18 +248,38 @@ export default function App() {
     };
   }, [token, refreshAccountData]);
 
-  // URL param support for Piece 8 Chrome Extension (?item=...&price=...)
+  // URL param support for Piece 8 Chrome Extension (?item=...&price=...&source=extension)
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const paramItem = params.get("item")?.trim();
     const paramPriceRaw = params.get("price");
+    const fromExtension = params.get("source") === "extension";
     if (paramItem) {
       const parsed = Number(paramPriceRaw ?? 0);
-      const safePrice = Number.isFinite(parsed) && parsed >= 0 ? Math.round(parsed) : 0;
+      const safePrice =
+        Number.isFinite(parsed) && parsed >= 0 ? Math.round(parsed) : 0;
       setInitialCustomItem({ item: paramItem, price: safePrice });
-      window.setTimeout(() => {
-        document.getElementById("playground")?.scrollIntoView({ behavior: "smooth" });
-      }, 220);
+      if (fromExtension) {
+        setExtensionCall({ item: paramItem, price: safePrice });
+      } else {
+        window.setTimeout(() => {
+          document
+            .getElementById("playground")
+            ?.scrollIntoView({ behavior: "smooth" });
+        }, 220);
+      }
+    }
+  }, []);
+
+  const clearExtensionQueryParams = useCallback(() => {
+    try {
+      const url = new URL(window.location.href);
+      url.searchParams.delete("item");
+      url.searchParams.delete("price");
+      url.searchParams.delete("source");
+      window.history.replaceState({}, "", url.pathname + url.search + url.hash);
+    } catch {
+      // Ignore URL rewrite errors.
     }
   }, []);
 
@@ -909,6 +933,65 @@ export default function App() {
         onTryDemo={() => void handleTryLiveDemo()}
         onLogout={handleLogout}
       />
+
+      {/* One-click Incoming Inner Voice Call handoff card when launched from the Chrome extension */}
+      {extensionCall && !overlayOpen && (
+        <div
+          className="fixed inset-x-3 top-20 z-50 mx-auto max-w-md animate-caption-rise sm:inset-x-4"
+          role="dialog"
+          aria-label="Incoming Inner Voice Call"
+        >
+          <div className="rounded-3xl border border-white/12 bg-[#141517]/96 p-5 text-[#FCFBF9] shadow-[0_24px_60px_-18px_rgba(0,0,0,0.55)] backdrop-blur-xl">
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[#1B4D3E] text-[#FCFBF9]">
+                  <KhudSeMark className="h-4 w-4" />
+                </span>
+                <div className="min-w-0">
+                  <p className="text-[11px] font-medium text-[#34D399]">
+                    Incoming Inner Voice Call
+                  </p>
+                  <p className="truncate font-serif text-lg leading-snug text-[#FCFBF9]">
+                    {extensionCall.item}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                aria-label="Dismiss incoming call"
+                onClick={() => {
+                  setExtensionCall(null);
+                  clearExtensionQueryParams();
+                }}
+                className="rounded-full p-1 text-white/55 transition-colors hover:bg-white/10 hover:text-white"
+              >
+                <CloseIcon className="h-4 w-4" />
+              </button>
+            </div>
+
+            {extensionCall.price > 0 && (
+              <p className="mt-2 font-mono text-base font-semibold tabular-nums text-[#A7F3D0]">
+                ₹{extensionCall.price.toLocaleString("en-IN")}
+              </p>
+            )}
+
+            <button
+              type="button"
+              disabled={isCallActive}
+              onClick={() => {
+                const payload = extensionCall;
+                setExtensionCall(null);
+                clearExtensionQueryParams();
+                void handlePlaceOrder(payload);
+              }}
+              className="mt-4 inline-flex w-full items-center justify-center gap-2 rounded-full bg-[#1B4D3E] py-3 text-sm font-semibold text-[#FCFBF9] shadow-[0_10px_24px_-10px_rgba(27,77,62,0.65)] transition-colors hover:bg-[#143B2F] disabled:opacity-60"
+            >
+              <PhoneCallIcon className="h-4 w-4" />
+              <span>Answer Call Now</span>
+            </button>
+          </div>
+        </div>
+      )}
 
       <main className="relative z-10">
         {/* Section 1: Hero */}

@@ -4,6 +4,17 @@ import { useI18n } from "../i18n/I18nContext";
 import { VoiceOrbCanvas } from "./VoiceOrbCanvas";
 import { CheckCircleIcon, CursorPointerIcon, KhudSeMark } from "./Icons";
 import { EDITORIAL_EASE } from "./MotionPrimitives";
+import truffleBowlImg from "../assets/demo/truffle-bowl.webp";
+import pulseEarbudsImg from "../assets/demo/pulse-earbuds.webp";
+import cloudstepRunnersImg from "../assets/demo/cloudstep-runners.webp";
+import matchaBrewImg from "../assets/demo/matcha-brew.webp";
+
+const DEMO_IMAGES = [
+  truffleBowlImg,
+  pulseEarbudsImg,
+  cloudstepRunnersImg,
+  matchaBrewImg,
+] as const;
 
 type DemoPhase =
   | "browse"
@@ -59,6 +70,17 @@ export function HeroDemoStage() {
     y: 0,
   });
   const pulseCounterRef = useRef(1);
+
+  // Pre-decode all 4 WebP assets once on mount so every loop paints instantaneously
+  useEffect(() => {
+    for (const src of DEMO_IMAGES) {
+      const img = new Image();
+      img.src = src;
+      if (typeof img.decode === "function") {
+        void img.decode().catch(() => {});
+      }
+    }
+  }, []);
 
   const measureRelativeCenter = useCallback(
     (el: HTMLElement | null): { x: number; y: number } | null => {
@@ -248,168 +270,175 @@ export function HeroDemoStage() {
             </span>
           </div>
 
-          {/* Storefront Browse / Product Detail area */}
+          {/* Storefront Browse & Product Detail stay permanently mounted (cross-fade only, zero image re-mount/re-decode) */}
           <div className="relative h-[420px] overflow-hidden bg-[#FCFBF9]">
-            <AnimatePresence mode="wait">
-              {!isProductMode ? (
+            <motion.div
+              initial={false}
+              animate={{
+                opacity: isProductMode ? 0 : 1,
+                scale: isProductMode ? 0.985 : 1,
+                y: isProductMode ? -16 : phase === "browse" ? -28 : -16,
+              }}
+              transition={{ duration: 0.45, ease: EDITORIAL_EASE }}
+              aria-hidden={isProductMode}
+              className="absolute inset-0 grid grid-cols-2 gap-3 p-4 sm:gap-4 sm:p-6"
+              style={{ pointerEvents: isProductMode ? "none" : "auto" }}
+            >
+              {/* Item 1 */}
+              <div className="rounded-2xl border border-[#EAE7DF] bg-[#FCFBF9] p-2.5 sm:p-3">
+                <div className="aspect-[120/76] w-full overflow-hidden rounded-xl bg-[#F4EBE1]">
+                  <img
+                    src={truffleBowlImg}
+                    alt="Artisan Truffle Bowl"
+                    className="h-full w-full object-cover"
+                    loading="eager"
+                    decoding="sync"
+                  />
+                </div>
+                <p className="mt-2 truncate text-xs font-semibold text-[#141517] sm:text-sm">
+                  Artisan Truffle Bowl
+                </p>
+                <p className="mt-0.5 text-[11px] text-[#78716C]">
+                  <span className="font-mono font-medium tabular-nums text-[#141517]">
+                    ₹480
+                  </span>{" "}
+                  · 4.8 ★ · 22 mins
+                </p>
+              </div>
+
+              {/* Item 2 (Target) */}
+              <motion.div
+                ref={card2Ref}
+                animate={
+                  phase === "select_card"
+                    ? { y: -4, scale: 1.015 }
+                    : { y: 0, scale: 1 }
+                }
+                transition={{ duration: 0.35, ease: EDITORIAL_EASE }}
+                className={`rounded-2xl border bg-[#FCFBF9] p-2.5 transition-shadow duration-300 sm:p-3 ${
+                  phase === "select_card"
+                    ? "border-[#1B4D3E]/60 ring-2 ring-[#1B4D3E]/25 shadow-[0_14px_30px_-14px_rgba(27,77,62,0.28)]"
+                    : "border-[#EAE7DF]"
+                }`}
+              >
+                <div className="aspect-[120/76] w-full overflow-hidden rounded-xl bg-[#E5EDE9]">
+                  <img
+                    src={pulseEarbudsImg}
+                    alt="Pulse ANC Earbuds"
+                    className="h-full w-full object-cover"
+                    loading="eager"
+                    decoding="sync"
+                  />
+                </div>
+                <p className="mt-2 truncate text-xs font-semibold text-[#141517] sm:text-sm">
+                  Pulse ANC Earbuds
+                </p>
+                <p className="mt-0.5 text-[11px] text-[#78716C]">
+                  <span className="font-mono font-medium tabular-nums text-[#141517]">
+                    ₹1,499
+                  </span>{" "}
+                  · 4.7 ★ · Flash deal
+                </p>
+              </motion.div>
+
+              {/* Item 3 */}
+              <div className="rounded-2xl border border-[#EAE7DF] bg-[#FCFBF9] p-2.5 sm:p-3">
+                <div className="aspect-[120/76] w-full overflow-hidden rounded-xl bg-[#ECEBE6]">
+                  <img
+                    src={cloudstepRunnersImg}
+                    alt="Cloudstep Runners"
+                    className="h-full w-full object-cover"
+                    loading="eager"
+                    decoding="sync"
+                  />
+                </div>
+                <p className="mt-2 truncate text-xs font-semibold text-[#141517] sm:text-sm">
+                  Cloudstep Runners
+                </p>
+                <p className="mt-0.5 text-[11px] text-[#78716C]">
+                  <span className="font-mono font-medium tabular-nums text-[#141517]">
+                    ₹3,499
+                  </span>{" "}
+                  · 4.9 ★ · 2 left
+                </p>
+              </div>
+
+              {/* Item 4 */}
+              <div className="rounded-2xl border border-[#EAE7DF] bg-[#FCFBF9] p-2.5 sm:p-3">
+                <div className="aspect-[120/76] w-full overflow-hidden rounded-xl bg-[#E9EFE7]">
+                  <img
+                    src={matchaBrewImg}
+                    alt="Matcha Cold Brew Pack"
+                    className="h-full w-full object-cover"
+                    loading="eager"
+                    decoding="sync"
+                  />
+                </div>
+                <p className="mt-2 truncate text-xs font-semibold text-[#141517] sm:text-sm">
+                  Matcha Cold Brew Pack
+                </p>
+                <p className="mt-0.5 text-[11px] text-[#78716C]">
+                  <span className="font-mono font-medium tabular-nums text-[#141517]">
+                    ₹620
+                  </span>{" "}
+                  · 4.6 ★ · Same day
+                </p>
+              </div>
+            </motion.div>
+
+            <motion.div
+              initial={false}
+              animate={{
+                opacity: isProductMode ? 1 : 0,
+                y: isProductMode ? 0 : 12,
+                scale: isProductMode ? 1 : 0.99,
+              }}
+              transition={{ duration: 0.38, ease: EDITORIAL_EASE }}
+              aria-hidden={!isProductMode}
+              className="absolute inset-0 grid h-full grid-cols-1 items-center gap-5 p-6 sm:grid-cols-[1.08fr_1fr] sm:p-9"
+              style={{ pointerEvents: isProductMode ? "auto" : "none" }}
+            >
+              <div className="mx-auto aspect-[120/76] w-full max-w-[320px] overflow-hidden rounded-2xl border border-[#E6E3DC] bg-[#E5EDE9]">
+                <img
+                  src={pulseEarbudsImg}
+                  alt="Pulse ANC Earbuds"
+                  className="h-full w-full object-cover"
+                  loading="eager"
+                  decoding="sync"
+                />
+              </div>
+
+              <div className="space-y-3 text-left sm:space-y-4">
+                <span className="inline-block rounded-full bg-[#F2F0EA] px-2.5 py-0.5 text-[11px] font-medium text-[#57534E]">
+                  Flash deal · Ends tonight
+                </span>
+                <h3 className="font-serif text-2xl leading-tight text-[#141517] sm:text-3xl">
+                  Pulse ANC Earbuds
+                </h3>
+                <p className="text-xs leading-relaxed text-[#57534E] sm:text-sm">
+                  Matte Charcoal · 36h battery · Same day delivery
+                </p>
+                <div className="flex items-baseline gap-2.5">
+                  <span className="font-mono text-2xl font-semibold tabular-nums text-[#141517]">
+                    ₹1,499
+                  </span>
+                  <span className="font-mono text-xs tabular-nums text-[#78716C] line-through">
+                    ₹2,999
+                  </span>
+                </div>
+
                 <motion.div
-                  key="storefront-grid"
-                  initial={{ opacity: 0.9, y: 0 }}
-                  animate={{
-                    opacity: 1,
-                    y: phase === "browse" ? -28 : -16,
-                  }}
-                  exit={{ opacity: 0, scale: 0.98 }}
-                  transition={{ duration: 0.55, ease: EDITORIAL_EASE }}
-                  className="grid grid-cols-2 gap-3 p-4 sm:gap-4 sm:p-6"
+                  ref={buyBtnRef}
+                  animate={
+                    phase === "click_buy" ? { scale: 0.95 } : { scale: 1 }
+                  }
+                  transition={{ duration: 0.16, ease: EDITORIAL_EASE }}
+                  className="inline-flex w-full items-center justify-center rounded-full bg-[#1B4D3E] px-6 py-3 text-sm font-semibold text-[#FCFBF9] shadow-[0_10px_24px_-10px_rgba(27,77,62,0.45)] sm:w-auto"
                 >
-                  {/* Item 1 */}
-                  <div className="rounded-2xl border border-[#EAE7DF] bg-[#FCFBF9] p-2.5 sm:p-3">
-                    <div className="aspect-[120/76] w-full overflow-hidden rounded-xl bg-[#F4EBE1]">
-                      <img
-                        src="/demo/truffle-bowl.jpg"
-                        alt="Artisan Truffle Bowl"
-                        className="h-full w-full object-cover"
-                        loading="eager"
-                      />
-                    </div>
-                    <p className="mt-2 truncate text-xs font-semibold text-[#141517] sm:text-sm">
-                      Artisan Truffle Bowl
-                    </p>
-                    <p className="mt-0.5 text-[11px] text-[#78716C]">
-                      <span className="font-mono font-medium tabular-nums text-[#141517]">
-                        ₹480
-                      </span>{" "}
-                      · 4.8 ★ · 22 mins
-                    </p>
-                  </div>
-
-                  {/* Item 2 (Target) */}
-                  <motion.div
-                    ref={card2Ref}
-                    animate={
-                      phase === "select_card"
-                        ? { y: -4, scale: 1.015 }
-                        : { y: 0, scale: 1 }
-                    }
-                    transition={{ duration: 0.35, ease: EDITORIAL_EASE }}
-                    className={`rounded-2xl border bg-[#FCFBF9] p-2.5 transition-shadow duration-300 sm:p-3 ${
-                      phase === "select_card"
-                        ? "border-[#1B4D3E]/60 ring-2 ring-[#1B4D3E]/25 shadow-[0_14px_30px_-14px_rgba(27,77,62,0.28)]"
-                        : "border-[#EAE7DF]"
-                    }`}
-                  >
-                    <div className="aspect-[120/76] w-full overflow-hidden rounded-xl bg-[#E5EDE9]">
-                      <img
-                        src="/demo/pulse-earbuds.jpg"
-                        alt="Pulse ANC Earbuds"
-                        className="h-full w-full object-cover"
-                        loading="eager"
-                      />
-                    </div>
-                    <p className="mt-2 truncate text-xs font-semibold text-[#141517] sm:text-sm">
-                      Pulse ANC Earbuds
-                    </p>
-                    <p className="mt-0.5 text-[11px] text-[#78716C]">
-                      <span className="font-mono font-medium tabular-nums text-[#141517]">
-                        ₹1,499
-                      </span>{" "}
-                      · 4.7 ★ · Flash deal
-                    </p>
-                  </motion.div>
-
-                  {/* Item 3 */}
-                  <div className="rounded-2xl border border-[#EAE7DF] bg-[#FCFBF9] p-2.5 sm:p-3">
-                    <div className="aspect-[120/76] w-full overflow-hidden rounded-xl bg-[#ECEBE6]">
-                      <img
-                        src="/demo/cloudstep-runners.jpg"
-                        alt="Cloudstep Runners"
-                        className="h-full w-full object-cover"
-                        loading="eager"
-                      />
-                    </div>
-                    <p className="mt-2 truncate text-xs font-semibold text-[#141517] sm:text-sm">
-                      Cloudstep Runners
-                    </p>
-                    <p className="mt-0.5 text-[11px] text-[#78716C]">
-                      <span className="font-mono font-medium tabular-nums text-[#141517]">
-                        ₹3,499
-                      </span>{" "}
-                      · 4.9 ★ · 2 left
-                    </p>
-                  </div>
-
-                  {/* Item 4 */}
-                  <div className="rounded-2xl border border-[#EAE7DF] bg-[#FCFBF9] p-2.5 sm:p-3">
-                    <div className="aspect-[120/76] w-full overflow-hidden rounded-xl bg-[#E9EFE7]">
-                      <img
-                        src="/demo/matcha-brew.jpg"
-                        alt="Matcha Cold Brew Pack"
-                        className="h-full w-full object-cover"
-                        loading="eager"
-                      />
-                    </div>
-                    <p className="mt-2 truncate text-xs font-semibold text-[#141517] sm:text-sm">
-                      Matcha Cold Brew Pack
-                    </p>
-                    <p className="mt-0.5 text-[11px] text-[#78716C]">
-                      <span className="font-mono font-medium tabular-nums text-[#141517]">
-                        ₹620
-                      </span>{" "}
-                      · 4.6 ★ · Same day
-                    </p>
-                  </div>
+                  {t.hero.demoBuyNow}
                 </motion.div>
-              ) : (
-                <motion.div
-                  key="product-detail"
-                  initial={{ opacity: 0, y: 10 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  exit={{ opacity: 0 }}
-                  transition={{ duration: 0.38, ease: EDITORIAL_EASE }}
-                  className="grid h-full grid-cols-1 items-center gap-5 p-6 sm:grid-cols-[1.08fr_1fr] sm:p-9"
-                >
-                  <div className="mx-auto aspect-[120/76] w-full max-w-[320px] overflow-hidden rounded-2xl border border-[#E6E3DC] bg-[#E5EDE9]">
-                    <img
-                      src="/demo/pulse-earbuds.jpg"
-                      alt="Pulse ANC Earbuds"
-                      className="h-full w-full object-cover"
-                    />
-                  </div>
-
-                  <div className="space-y-3 text-left sm:space-y-4">
-                    <span className="inline-block rounded-full bg-[#F2F0EA] px-2.5 py-0.5 text-[11px] font-medium text-[#57534E]">
-                      Flash deal · Ends tonight
-                    </span>
-                    <h3 className="font-serif text-2xl leading-tight text-[#141517] sm:text-3xl">
-                      Pulse ANC Earbuds
-                    </h3>
-                    <p className="text-xs leading-relaxed text-[#57534E] sm:text-sm">
-                      Matte Charcoal · 36h battery · Same day delivery
-                    </p>
-                    <div className="flex items-baseline gap-2.5">
-                      <span className="font-mono text-2xl font-semibold tabular-nums text-[#141517]">
-                        ₹1,499
-                      </span>
-                      <span className="font-mono text-xs tabular-nums text-[#78716C] line-through">
-                        ₹2,999
-                      </span>
-                    </div>
-
-                    <motion.div
-                      ref={buyBtnRef}
-                      animate={
-                        phase === "click_buy" ? { scale: 0.95 } : { scale: 1 }
-                      }
-                      transition={{ duration: 0.16, ease: EDITORIAL_EASE }}
-                      className="inline-flex w-full items-center justify-center rounded-full bg-[#1B4D3E] px-6 py-3 text-sm font-semibold text-[#FCFBF9] shadow-[0_10px_24px_-10px_rgba(27,77,62,0.45)] sm:w-auto"
-                    >
-                      {t.hero.demoBuyNow}
-                    </motion.div>
-                  </div>
-                </motion.div>
-              )}
-            </AnimatePresence>
+              </div>
+            </motion.div>
 
             {/* Dark frosted intercept backdrop (holds an empty anchor slot where the single flying orb lands) */}
             <AnimatePresence>

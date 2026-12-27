@@ -1,0 +1,206 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>KhudSe</title>
+    <style>
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        width: 300px;
+        background: #f6f5f1;
+        color: #141517;
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+        padding: 16px;
+      }
+      .row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+      }
+      .brand {
+        display: flex;
+        align-items: center;
+        gap: 9px;
+      }
+      .logo {
+        width: 28px;
+        height: 28px;
+        border-radius: 999px;
+        background: #1b4d3e;
+        color: #fcfbf9;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+      }
+      .title {
+        font-size: 15px;
+        font-weight: 700;
+        letter-spacing: -0.01em;
+      }
+      .sub {
+        font-size: 11px;
+        color: #78716c;
+      }
+      .card {
+        margin-top: 14px;
+        background: #fcfbf9;
+        border: 1px solid #e6e3dc;
+        border-radius: 14px;
+        padding: 12px;
+      }
+      .label {
+        font-size: 11px;
+        font-weight: 600;
+        color: #57534e;
+        margin-bottom: 4px;
+      }
+      .host {
+        font-size: 13px;
+        font-weight: 600;
+        color: #141517;
+        max-width: 170px;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .switch {
+        position: relative;
+        display: inline-block;
+        width: 38px;
+        height: 22px;
+        flex-shrink: 0;
+      }
+      .switch input {
+        opacity: 0;
+        width: 0;
+        height: 0;
+      }
+      .slider {
+        position: absolute;
+        inset: 0;
+        cursor: pointer;
+        border-radius: 999px;
+        background: #d6d2c9;
+        transition: background-color 180ms ease;
+      }
+      .slider::before {
+        content: "";
+        position: absolute;
+        height: 16px;
+        width: 16px;
+        left: 3px;
+        top: 3px;
+        border-radius: 999px;
+        background: #fcfbf9;
+        box-shadow: 0 1px 3px rgba(0, 0, 0, 0.2);
+        transition: transform 180ms ease;
+      }
+      input:checked + .slider {
+        background: #1b4d3e;
+      }
+      input:checked + .slider::before {
+        transform: translateX(16px);
+      }
+      input:disabled + .slider {
+        opacity: 0.45;
+        cursor: not-allowed;
+      }
+      .seg {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 4px;
+        background: #efece5;
+        border-radius: 999px;
+        padding: 3px;
+        margin-top: 8px;
+      }
+      .seg button {
+        border: none;
+        background: transparent;
+        color: #57534e;
+        font-size: 11px;
+        font-weight: 600;
+        padding: 6px 8px;
+        border-radius: 999px;
+        cursor: pointer;
+        transition: all 150ms ease;
+      }
+      .seg button.active {
+        background: #fcfbf9;
+        color: #141517;
+        box-shadow: 0 1px 3px rgba(20, 21, 23, 0.12);
+      }
+      .footer-link {
+        display: block;
+        margin-top: 12px;
+        text-align: center;
+        border-radius: 999px;
+        background: #141517;
+        color: #fcfbf9;
+        text-decoration: none;
+        font-size: 12px;
+        font-weight: 600;
+        padding: 9px 12px;
+        transition: background-color 150ms ease;
+      }
+      .footer-link:hover {
+        background: #1b4d3e;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="row">
+      <div class="brand">
+        <span class="logo" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none">
+            <rect x="4.5" y="5" width="3.5" height="14" rx="1.75" fill="currentColor"></rect>
+            <path d="M11.5 6.2C14.2 7.6 15.5 9.6 15.5 12C15.5 14.4 14.2 16.4 11.5 17.8" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"></path>
+            <path d="M16.2 4.5C19.4 6.5 21 9.1 21 12C21 14.9 19.4 17.5 16.2 19.5" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-opacity="0.6"></path>
+          </svg>
+        </span>
+        <div>
+          <div class="title">KhudSe</div>
+          <div class="sub" id="status-text">Active on checkouts</div>
+        </div>
+      </div>
+      <label class="switch" aria-label="Toggle KhudSe globally">
+        <input type="checkbox" id="global-toggle" checked />
+        <span class="slider"></span>
+      </label>
+    </div>
+
+    <div class="card">
+      <div class="label">Current site</div>
+      <div class="row">
+        <div>
+          <div class="host" id="site-host">Loading...</div>
+          <div class="sub" id="site-note">Ignore this site</div>
+        </div>
+        <label class="switch" aria-label="Ignore this site">
+          <input type="checkbox" id="ignore-toggle" />
+          <span class="slider"></span>
+        </label>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="label">Call target</div>
+      <div class="seg">
+        <button type="button" id="url-prod">Production</button>
+        <button type="button" id="url-local">Local Dev</button>
+      </div>
+    </div>
+
+    <a href="https://khud-se.vercel.app" target="_blank" rel="noreferrer" class="footer-link" id="open-dashboard">
+      Open KhudSe Dashboard
+    </a>
+
+    <script src="popup.js"></script>
+  </body>
+</html>
+
