@@ -18,12 +18,12 @@ const COMBINING_MARKS_RE =
 const MINOR_PAUSE_RE = /[,;:\u2013\u2014]$/;
 const MAJOR_PAUSE_RE = /[.?!\u0964\u2026]$/;
 
-const EFFECTIVE_UNITS_PER_SECOND = 11.2;
-const WORD_BASE_WEIGHT = 1.65;
-const MINOR_PAUSE_SECONDS = 0.18;
-const MAJOR_PAUSE_SECONDS = 0.34;
-const AUDIO_VISUAL_LEAD_SECONDS = 0.06;
-const CATCHUP_STEP_MS = 58;
+const EFFECTIVE_UNITS_PER_SECOND = 14.0;
+const WORD_BASE_WEIGHT = 1.15;
+const MINOR_PAUSE_SECONDS = 0.13;
+const MAJOR_PAUSE_SECONDS = 0.24;
+const AUDIO_VISUAL_LEAD_SECONDS = 0.08;
+const CATCHUP_STEP_MIN_MS = 38;
 const NO_AUDIO_FALLBACK_MS = 1800;
 
 function buildWordTimeline(text: string): WordTimeline {
@@ -190,12 +190,18 @@ export function AiSyncedCaption({
 
         if (target > revealedRef.current) {
           const gap = target - revealedRef.current;
-          if (gap <= 2) {
+          // Smoothly accelerate catch-up proportionally so sentence 2 never freezes
+          // and then suddenly dumps words at the end.
+          const stepMs =
+            gap >= 5
+              ? CATCHUP_STEP_MIN_MS
+              : gap >= 3
+                ? 52
+                : 0;
+          if (stepMs === 0) {
             commitCount(target);
             lastStepAtRef.current = now;
-          } else if (now - lastStepAtRef.current >= CATCHUP_STEP_MS) {
-            // Smooth out jumps (e.g. when audioDone refines duration downward)
-            // so words glide in instead of dumping in a single frame.
+          } else if (now - lastStepAtRef.current >= stepMs) {
             commitCount(revealedRef.current + 1);
             lastStepAtRef.current = now;
           }
@@ -204,7 +210,7 @@ export function AiSyncedCaption({
         // Audio started earlier for this turn and is no longer attached to activeTurnId.
         if (audioDoneRef.current && !isAiPlayingRef.current && !isAiGeneratingRef.current) {
           if (revealedRef.current < wordCount) {
-            if (now - lastStepAtRef.current >= CATCHUP_STEP_MS) {
+            if (now - lastStepAtRef.current >= CATCHUP_STEP_MIN_MS) {
               commitCount(revealedRef.current + 1);
               lastStepAtRef.current = now;
             }
@@ -263,7 +269,7 @@ export function AiSyncedCaption({
     return (
       <span
         className="inline-flex items-center gap-1.5 py-2"
-        aria-label="Future You is about to speak"
+        aria-label="Inner Voice is about to speak"
       >
         <span className="h-1.5 w-1.5 rounded-full bg-white/65 animate-speaking-dot" />
         <span
@@ -352,7 +358,7 @@ export function UserLiveCaption({ text, isPartial }: UserLiveCaptionProps) {
 
   return (
     <p
-      className={`max-w-lg text-sm transition-colors duration-300 ${
+      className={`max-w-lg md:max-w-2xl lg:max-w-4xl text-sm transition-colors duration-300 ${
         isPartial ? "text-white/80" : "text-white/60"
       }`}
     >

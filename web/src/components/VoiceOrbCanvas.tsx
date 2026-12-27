@@ -148,6 +148,11 @@ export function VoiceOrbCanvas({
   const pointerTargetRef = useRef({ x: 0, y: 0 });
 
   useEffect(() => {
+    if (mode !== "hero") {
+      pointerTargetRef.current = { x: 0, y: 0 };
+      return;
+    }
+
     const handlePointerMove = (e: PointerEvent) => {
       const canvas = canvasRef.current;
       if (!canvas) return;
@@ -172,7 +177,7 @@ export function VoiceOrbCanvas({
       window.removeEventListener("pointermove", handlePointerMove);
       document.removeEventListener("pointerleave", handlePointerLeave);
     };
-  }, []);
+  }, [mode]);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -197,6 +202,9 @@ export function VoiceOrbCanvas({
     let energy = 0;
     let nextBlinkAt = 2.8;
     let blinkAmount = 0; // 0 = open, 1 = closed
+    let curEyeW = size * 0.5 * dpr * 0.155;
+    let curEyeH = size * 0.5 * dpr * 0.31;
+    let curEyeCorner = 0.5; // 0.5 = pill/round, lower = crisp rounded rectangle
 
     const startPalette =
       mode === "hero" ? PALETTES.hero : PALETTES[mood];
@@ -260,10 +268,12 @@ export function VoiceOrbCanvas({
           : Math.max(liveAiLevel, liveMicLevel) * 0.5;
       energy = lerp(energy, rawEnergy, Math.min(1, dt * 10));
 
-      // Smooth full-screen cursor tracking with gentle spring feel
+      // Cursor tracking on the homepage; during a live call the orb stays focused straight at you
       const trackRate = Math.min(1, dt * 6.5);
-      lookX = lerp(lookX, pointerTargetRef.current.x, trackRate);
-      lookY = lerp(lookY, pointerTargetRef.current.y, trackRate);
+      const targetLookX = s.mode === "hero" ? pointerTargetRef.current.x : 0;
+      const targetLookY = s.mode === "hero" ? pointerTargetRef.current.y : 0;
+      lookX = lerp(lookX, targetLookX, trackRate);
+      lookY = lerp(lookY, targetLookY, trackRate);
 
       // Natural blinking cycle
       if (!reducedMotion) {
@@ -431,35 +441,73 @@ export function VoiceOrbCanvas({
       }
       ctx.globalAlpha = 1;
 
-      // 5. Expressive full-screen cursor-tracking pill eyes!
-      const eyeOffsetX = lookX * r * 0.28;
-      const eyeOffsetY = lookY * r * 0.22;
-      const eyeSpacing = r * (0.21 - Math.abs(lookX) * 0.025);
-      const moodSquint =
-        s.mood === "SKEPTICAL" ? 0.78 : s.mood === "URGENT" ? 1.08 : 1.0;
-      const voiceBounce = s.isAiSpeaking ? 1 + energy * 0.2 : s.isUserSpeaking ? 1.06 : 1;
-      const baseEyeW = r * 0.155;
-      const baseEyeH = r * 0.32 * moodSquint * voiceBounce;
-      const eyeH = Math.max(r * 0.045, baseEyeH * (1 - blinkAmount * 0.88));
-      const eyeTilt = s.mood === "SKEPTICAL" ? 0.08 : 0;
+      // 5. Symmetrical geometric eyes (follow cursor on home, stay locked forward in call)
+      const isThinking = s.mode === "call" && !s.isAiSpeaking && !s.isUserSpeaking;
+      const thinkDriftX = 0;
+      const thinkDriftY = isThinking ? -0.02 + Math.cos(t * 0.7) * 0.015 : 0;
+      const eyeOffsetX = (lookX + thinkDriftX) * r * 0.28;
+      const eyeOffsetY = (lookY + thinkDriftY) * r * 0.2;
+      const eyeSpacing = r * (0.215 - Math.abs(lookX) * 0.025);
+      const voicePulse = s.isAiSpeaking
+        ? 1 + energy * 0.18
+        : s.isUserSpeaking
+          ? 1.07
+          : 1;
+
+      // Both eyes ALWAYS keep identical shape & size — clean geometric morphing:
+      // - Default/CALM: classic vertically elongated rounded bar
+      // - SKEPTICAL (blue): flat horizontal crisp bar (sharp corners, focused squint)
+      // - URGENT (crimson): compact sharp-edged alert block
+      // - Listening (user speaking): slightly rounder attentive shape
+      let targetW = r * 0.155;
+      let targetH = r * 0.31;
+      let targetCorner = 0.5; // ratio of min(w, h)
+
+      if (s.mode === "call") {
+        if (s.mood === "SKEPTICAL") {
+          targetW = r * 0.21;
+          targetH = r * 0.115;
+          targetCorner = 0.22;
+        } else if (s.mood === "URGENT") {
+          targetW = r * 0.15;
+          targetH = r * 0.205;
+          targetCorner = 0.2;
+        } else if (s.isUserSpeaking) {
+          targetW = r * 0.18;
+          targetH = r * 0.23;
+          targetCorner = 0.46;
+        }
+      }
+
+      const morphRate = Math.min(1, dt * 8.5);
+      curEyeW = lerp(curEyeW, targetW * (s.isAiSpeaking ? 1 + energy * 0.08 : 1), morphRate);
+      curEyeH = lerp(curEyeH, targetH * voicePulse, morphRate);
+      curEyeCorner = lerp(curEyeCorner, targetCorner, morphRate);
+
+      const eyeH = Math.max(r * 0.04, curEyeH * (1 - blinkAmount * 0.88));
+      const cornerR = Math.min(curEyeW, eyeH) * curEyeCorner;
 
       // Soft drop shadow behind eyes for floating-inside-glass depth
       ctx.save();
-      ctx.shadowColor = "rgba(10, 35, 30, 0.28)";
+      ctx.shadowColor =
+        s.mood === "URGENT"
+          ? "rgba(120, 12, 36, 0.34)"
+          : s.mood === "SKEPTICAL"
+            ? "rgba(25, 45, 110, 0.32)"
+            : "rgba(10, 35, 30, 0.28)";
       ctx.shadowBlur = 12 * dpr;
       ctx.fillStyle = "#FFFFFF";
 
       for (const side of [-1, 1] as const) {
         const ex = cx + eyeOffsetX + side * eyeSpacing;
         const ey = cy + eyeOffsetY - r * 0.03;
-        // Subtle 3D foreshortening on the far eye when looking sideways
-        const persp = 1 - Math.max(0, side * lookX) * 0.16;
-        const ew = baseEyeW * persp;
+        // Subtle 3D foreshortening on the far eye only when cursor is far sideways
+        const persp = 1 - Math.max(0, side * lookX) * 0.12;
+        const ew = curEyeW * persp;
         ctx.save();
         ctx.translate(ex, ey);
-        ctx.rotate(side * eyeTilt + lookX * 0.04);
         ctx.beginPath();
-        ctx.roundRect(-ew / 2, -eyeH / 2, ew, eyeH, ew / 2);
+        ctx.roundRect(-ew / 2, -eyeH / 2, ew, eyeH, cornerR);
         ctx.fill();
         ctx.restore();
       }
