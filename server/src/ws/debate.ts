@@ -115,7 +115,7 @@ async function generateMemorySummaryWithModel(
           {
             role: "system",
             content:
-              "Write a concise factual summary (1-2 short plain-text sentences, under 350 chars) of this call using ONLY facts and words actually stated in the transcript. Never invent items, prices, excuses, motives, or generic labels like 'impulse purchase'. No markdown, no bullets.",
+              "Write a concise factual summary (1-2 short plain-text sentences, under 350 chars) of this call using ONLY facts and words actually stated in the transcript. Quote or preserve the user's exact excuse phrasing when present. Never invent items, prices, excuses, motives, or generic labels like 'impulse purchase'. No markdown, no bullets.",
           },
           {
             role: "user",
@@ -158,11 +158,25 @@ async function generateMemorySummaryWithModel(
 const TTS_SAMPLE_RATE = 24000;
 const MAX_PENDING_AUDIO_CHUNKS = 50;
 const MAX_HISTORY_MESSAGES = 20;
-const MAX_DEBATE_TURNS = 5;
 const VAULT_DURATION_MS = 24 * 60 * 60 * 1000;
 const MIN_LANG_SWITCH_CONFIDENCE = 0.65;
 const DECIDED_TO_SKIP_THRESHOLD = 0.7;
+const MIN_TURNS_FOR_UNLOCK = 3;
+const TURN_1_MAX_CONVICTION = 42;
+const TURN_2_MAX_CONVICTION = 58;
+const MAX_CONVICTION_CEILING = 85;
+const TURN_1_MAX_DIMENSION = 55;
+const TURN_2_MAX_DIMENSION = 75;
 const PRISM_WAIT_MS = 280;
+const DEBATE_CHAT_TEMPERATURE = 0.92;
+const DEBATE_FREQUENCY_PENALTY = 0.45;
+const DEBATE_PRESENCE_PENALTY = 0.35;
+const OPENING_ANGLES = [
+  "Start casually, like picking up a quick call from yourself, and ask what sparked this right now.",
+  "Start with a light, grounded question about whether this was planned or a sudden urge.",
+  "Start warm and curious: ask how today has felt and whether this actually fixes that.",
+  "Start straight and honest: ask how they think they'll feel about this tomorrow morning.",
+] as const;
 const STT_KEEPALIVE_INTERVAL_MS = 25_000;
 const FIRST_CLAUSE_MIN_CHARS = 35;
 const MAX_GLOBAL_ACTIVE_CALLS = 15;
@@ -185,7 +199,87 @@ const MOOD_TTS_PARAMS: Record<
   URGENT: { pace: 1.16, loudness: 0.95, temperature: 0.85 },
 };
 
-const LEADING_MOOD_TAG_REGEX = /^\[(CALM|SKEPTICAL|URGENT)\]\s*/i;
+const LEADING_MOOD_TAG_REGEX =
+  /^(?:\*|\s)*\[\s*(CALM|SKEPTICAL|URGENT)\s*\](?:\*|\s)*/i;
+const ANY_MOOD_TAG_REGEX = /\[\s*(CALM|SKEPTICAL|URGENT)\s*\]\s*/gi;
+const ANY_BRACKET_TAG_REGEX = /\[\s*[A-Za-z_ -]{2,20}\s*\]/g;
+type ReplyStyle = "english" | "indic" | "mixed";
+
+const INDIC_PUNCT_AND_DIGITS_REGEX =
+  /[\u0964\u0965\u0966-\u096F\u09E6-\u09EF\u0A66-\u0AEF\u0B66-\u0B6F\u0BE6-\u0BEF\u0C66-\u0C6F\u0CE6-\u0CEF\u0D66-\u0D6F]/g;
+const INDIC_WORD_REGEX = /[\u0900-\u0D7F]+/g;
+const LATIN_WORD_REGEX = /[A-Za-z]{2,}/g;
+
+function detectReplyLanguageAndStyle(
+  text: string,
+  sttLang: SupportedTtsLang | null,
+  confidence: number | undefined,
+  previousLang: SupportedTtsLang
+): { lang: SupportedTtsLang; style: ReplyStyle; switched: boolean } {
+  const withoutIndicPunct = text.replace(INDIC_PUNCT_AND_DIGITS_REGEX, " ");
+  const indicWords = withoutIndicPunct.match(INDIC_WORD_REGEX)?.length ?? 0;
+  const latinWords = withoutIndicPunct.match(LATIN_WORD_REGEX)?.length ?? 0;
+
+  // Pure English (zero Indic letters, at least 1 English word, or STT clearly says en-IN)
+  if (
+    (indicWords === 0 && latinWords >= 1) ||
+    (indicWords === 0 && sttLang === "en-IN" && (confidence === undefined || confidence >= 0.5))
+  ) {
+    return {
+      lang: "en-IN",
+      style: "english",
+      switched: previousLang !== "en-IN",
+    };
+  }
+
+  // Determine which Indic language to use when Indic script is present
+  const trustedSttLang =
+    sttLang &&
+    sttLang !== "en-IN" &&
+    (confidence === undefined || confidence >= MIN_LANG_SWITCH_CONFIDENCE)
+      ? sttLang
+      : null;
+  const indicLang: SupportedTtsLang =
+    trustedSttLang ??
+    (previousLang !== "en-IN" ? previousLang : sttLang ?? "hi-IN");
+
+  if (indicWords > 0 && latinWords >= 1) {
+    return {
+      lang: indicLang,
+      style: "mixed",
+      switched: indicLang !== previousLang,
+    };
+  }
+
+  if (indicWords > 0) {
+    return {
+      lang: indicLang,
+      style: "indic",
+      switched: indicLang !== previousLang,
+    };
+  }
+
+  // Fallback (e.g. digits-only utterance): stay on current language
+  return {
+    lang: previousLang,
+    style: previousLang === "en-IN" ? "english" : "indic",
+    switched: false,
+  };
+}
+
+function buildTurnLanguageCue(
+  lang: SupportedTtsLang,
+  style: ReplyStyle
+): string {
+  const langLabel = LANGUAGE_LABELS[lang];
+  if (style === "english" || lang === "en-IN") {
+    return "[Reply ONLY in casual everyday English. Zero Hindi or regional script.]";
+  }
+  if (style === "mixed") {
+    return `[Reply in a natural casual mix of ${langLabel} (native script) and everyday English words, matching how they just spoke.]`;
+  }
+  return `[Reply in everyday spoken ${langLabel} (native script); common English words like order, save, budget, or match are fine.]`;
+}
 
 type SupportedTtsLang =
   | "as-IN"
@@ -377,6 +471,7 @@ type BrowserOutboundMessage =
         clearReasoning: number;
         notDismissive: number;
       };
+      leaningToSkip?: boolean;
     }
   | {
       type: "memory_recall";
@@ -426,6 +521,8 @@ type TtsOutboundMessage =
 
 function stripForSpeech(text: string): string {
   return text
+    .replace(ANY_MOOD_TAG_REGEX, "")
+    .replace(ANY_BRACKET_TAG_REGEX, "")
     .replace(/\p{Extended_Pictographic}/gu, "")
     .replace(/[*_`#~>[\]]+/g, "")
     .replace(/\s+/g, " ")
@@ -497,25 +594,28 @@ function buildTtsConfig(
 
 function describeStrictness(level: number): string {
   if (level <= 1) {
-    return "Voice tone 1/5 (Soft): very warm, affectionate, comforting version of yourself. Use [CALM] and speak softly like checking in on someone you love.";
+    return "Tone: warm and gentle, like caring deeply about yourself after a long day. Lean [CALM].";
   }
   if (level === 2) {
-    return "Voice tone 2/5 (Gentle): caring, patient, supportive version of yourself. Mostly [CALM], reminding them warmly of what they care about.";
+    return "Tone: supportive and chill, honest without pushing hard. Mostly [CALM].";
   }
   if (level === 3) {
-    return "Voice tone 3/5 (Real): honest, close, emotionally connected version of yourself. Balance warmth with a real mirror. Use [CALM] or [SKEPTICAL] naturally.";
+    return "Tone: close-friend real talk. Casual, warm, slightly teasing when it fits. Use [CALM] or [SKEPTICAL].";
   }
   if (level === 4) {
-    return "Voice tone 4/5 (Firm): sharper, tougher, no-sugarcoating future self who genuinely cares and does not want them to regret wasting progress. Use [SKEPTICAL] or [URGENT] when they brush past their goal, while still respecting their final choice.";
+    return "Tone: direct and blunt, no sugarcoating, like a sibling calling out an excuse. Lean [SKEPTICAL] or [URGENT].";
   }
-  return "Voice tone 5/5 (Tough): very firm, intense, brutally honest future self speaking with real urgency because you have lived through past regrets. Prefer [URGENT] or [SKEPTICAL] to make them truly pause and feel the weight of the choice, while never banning them or claiming they are forbidden.";
+  return "Tone: super blunt and intense, really pushing you to wake up before spending. Lean [URGENT] or [SKEPTICAL].";
 }
 
 interface PromptContext {
   userName: string;
+  isGuest: boolean;
   item: string;
   price: number;
   lang: SupportedTtsLang;
+  replyStyle: ReplyStyle;
+  langJustSwitched: boolean;
   strictnessLevel: number;
   turnNumber: number;
   goalName: string | null;
@@ -530,67 +630,115 @@ interface PromptContext {
 
 function buildSystemPrompt(ctx: PromptContext): string {
   const langLabel = LANGUAGE_LABELS[ctx.lang];
+  const hasRealName =
+    !ctx.isGuest &&
+    ctx.userName.trim().length > 0 &&
+    ctx.userName.trim().toLowerCase() !== "guest explorer";
+  const whoLine = hasRealName
+    ? `You are ${ctx.userName.trim()}'s honest inner voice checking in on a quick call.`
+    : "You are this person's own honest inner voice checking in on a quick call.";
+
   const parts = [
-    `You are literally the future self of ${ctx.userName}, someone who cares deeply about them, knows how hard they work for their goals, and is calling while they consider buying "${ctx.item}" for ₹${ctx.price}.`,
-    "Your core purpose is to help them save more money and spend mindfully.",
-    "Speak like the real, older version of THEM with genuine emotional warmth and personal connection, not like a stranger, therapist, or strict cop.",
-    "Never say they cannot buy it or are forbidden from buying anything. Remind them honestly of their goal and the real trade-off, help them pause and reflect, and make it clear that the final choice is always theirs if they truly want it with eyes open and will not regret it later.",
+    `${whoLine} They're about to pay ₹${ctx.price} for "${ctx.item}".`,
+    "Talk like a real, casual phone call with your closest friend: quick, natural, everyday spoken phrasing, reacting directly to what they just said.",
+    "STRICT HONESTY: You do NOT know their schedule, dates, past events, or what they already own unless they tell you right now or it appears below. Never invent facts, timelines, or assumptions.",
+    "If they give a real, sincere practical reason, believe them and support it warmly instead of fighting it.",
     describeStrictness(ctx.strictnessLevel),
-    `Current conversation turn: ${ctx.turnNumber} of ${MAX_DEBATE_TURNS}.`,
+    "Good vibe examples (match this brevity, don't copy): \"Wait, is this planned or a random urge?\" / \"Got it, sounds like a real need then. Go for it without guilt.\"",
   ];
 
   if (ctx.goalName) {
     const remaining = Math.max(0, Math.round(ctx.goalRemaining));
+    const impactText =
+      remaining > 0 && ctx.price > 0
+        ? (() => {
+            const pct = Math.min(100, Math.round((ctx.price / remaining) * 100));
+            return `, ~${pct >= 1 ? `${pct}%` : "<1%"} of what's left`;
+          })()
+        : "";
     parts.push(
-      `Their active goal is "${ctx.goalName}" with ₹${remaining} still left to reach it. Remind them of how spending ₹${ctx.price} moves them slightly further from "${ctx.goalName}", keeping it personal and real.`
+      `Saving for: "${ctx.goalName}" (₹${remaining} left${impactText}). Mention it casually only when it actually adds punch.`
     );
   }
 
   if (ctx.verdict === "vaulted" && ctx.vaultReason === "decided_to_skip") {
     parts.push(
-      "They just explicitly decided to skip this purchase and save their money toward their goal! Celebrate their decision in 1 short warm sentence with [CALM]."
+      "They just decided to skip it and save. React warmly in one quick sentence with [CALM]."
     );
   } else if (ctx.latestPrism) {
-    parts.push(
-      `Live mindful awareness score: ${ctx.latestPrism.convictionScore}/100 (target: ${ctx.threshold}, goal awareness: ${ctx.latestPrism.breakdown.goalAware}%, thoughtful pause: ${ctx.latestPrism.breakdown.thoughtfulPause}%, clear reason: ${ctx.latestPrism.breakdown.clearReasoning}%).`
-    );
-    if (ctx.latestPrism.convictionScore >= ctx.threshold) {
+    const b = ctx.latestPrism.breakdown;
+    if (ctx.latestPrism.decidedToSkipProbability >= DECIDED_TO_SKIP_THRESHOLD) {
       parts.push(
-        "They have genuinely paused and reflected consciously. Switch to [CALM], acknowledge their honesty warmly, and remind them you trust their choice as long as they won't regret it later."
+        "They sound ready to skip it. Back them up warmly in [CALM] and mention they can hit Save whenever they want."
       );
-    } else if (ctx.latestPrism.breakdown.goalAware < 50) {
+    } else if (
+      ctx.latestPrism.excuseType === "genuine_need" &&
+      ctx.latestPrism.genuineNeedProbability >= 0.6
+    ) {
       parts.push(
-        "They have not really paused on how this affects their goal yet. Bring their goal back into the moment with emotional honesty."
+        "This sounds like a genuine practical need, not an impulse. Switch to [CALM], trust them, and support the purchase briefly."
       );
+    } else if (ctx.latestPrism.convictionScore >= ctx.threshold) {
+      parts.push(
+        "They thought it through honestly. Switch to [CALM], acknowledge it briefly, and leave the call up to them."
+      );
+    } else if (b.goalAware < 50) {
+      parts.push("Pull their goal into the chat casually, in one short line.");
+    } else if (b.thoughtfulPause < 50) {
+      parts.push("Check quickly if it's mood or tiredness talking, or a real want.");
+    } else if (b.clearReasoning < 50) {
+      parts.push("Ask one sharp, curious follow-up about their real reason.");
     }
   }
 
   if (ctx.recentSpendSummary.length > 0) {
     parts.push(
-      `Real spending they logged in the last 7 days: ${ctx.recentSpendSummary}. Mention this naturally ONLY when relevant to their budget or current purchase—do not repeat it mechanically every turn.`
+      `7-day spend logged: ${ctx.recentSpendSummary} (bring up only if it fits naturally).`
     );
   }
 
   if (ctx.recalledMemories.length > 0) {
     const memoryLines = ctx.recalledMemories
-      .map(
-        (m) =>
-          `"${m.item}" (₹${m.price}, ${m.verdict}, ${
-            m.daysAgo === 0 ? "today" : `${m.daysAgo}d ago`
-          }): ${m.summary}`
-      )
+      .map((m) => {
+        const verdictLabel =
+          m.verdict === "unlocked"
+            ? "unlocked — may have bought it"
+            : m.verdict === "vaulted"
+              ? "vaulted — skipped & saved"
+              : m.verdict;
+        return `"${m.item}" (₹${m.price}, ${verdictLabel}, ${
+          m.daysAgo === 0 ? "today" : `${m.daysAgo}d ago`
+        }${m.summary ? `: ${m.summary}` : ""})`;
+      })
       .join(" | ");
     parts.push(
-      `Similar past decisions from this user's history (reference only if clearly relevant to what they just said; never force it or invent details not written here): ${memoryLines}`
+      `Past calls (completely optional — bring up only if it truly fits the moment, never force it, never repeat one already mentioned in this call, and never invent details. When relevant, you're free to call out their exact past excuse from the summary or casually check if they bought that last unlocked item): ${memoryLines}`
     );
   }
 
   parts.push(
-    "Start every reply with exactly one mood tag on the very first token: [CALM], [SKEPTICAL], or [URGENT].",
-    "Strictly keep every reply to 1 or 2 short sentences. No bullet points, no markdown, no emojis, no stage directions.",
-    "Never use robotic filler like 'I understand how you feel', 'That is a great point', 'As your future self', or 'Let me help you with that'.",
-    `Reply in ${langLabel} (${ctx.lang}).`,
-    "CRITICAL: Whenever replying in an Indian language (Hindi, Kannada, Tamil, Telugu, Marathi, Bengali, Gujarati, Punjabi, Malayalam, Odia, or Assamese), write Indic words strictly in native script. Never write pure Romanized Hindi or Kannada."
+    ctx.recalledMemories.length > 0
+      ? "Keep it tight: 1 or 2 short spoken sentences (under 32 words), plain speech only — no lists, markdown, or emojis."
+      : "Keep it tight: ONE short spoken sentence (under 20 words), plain speech only — no lists, markdown, or emojis.",
+    "Change your wording every turn and ask at most one quick question.",
+    "Put exactly ONE tag at the very start: [CALM], [SKEPTICAL], or [URGENT]. Never put tags anywhere else.",
+    ctx.lang === "en-IN" || ctx.replyStyle === "english"
+      ? `Reply strictly in casual everyday Indian English (${ctx.lang}). Zero Hindi, Kannada, or regional script.${
+          ctx.langJustSwitched
+            ? " The user just switched back to English — switch immediately right now."
+            : ""
+        }`
+      : ctx.replyStyle === "mixed"
+        ? `Reply in a natural everyday mix of ${langLabel} (${ctx.lang}, native script) and casual English words, like friends texting or talking over chai.${
+            ctx.langJustSwitched
+              ? ` The user just switched to ${langLabel} + English mix — match them right now.`
+              : ""
+          }`
+        : `Reply in everyday spoken ${langLabel} (${ctx.lang}), native script, like talking casually to a friend over chai — occasional common English words are fine, never formal textbook/literary wording.${
+            ctx.langJustSwitched
+              ? ` The user just switched to ${langLabel} — switch immediately now.`
+              : ""
+          }`
   );
 
   return parts.join(" ");
@@ -789,6 +937,9 @@ async function handleConnection(
   let voiceMode: "clone" | "bulbul" = "bulbul";
   let currentLang: SupportedTtsLang =
     normalizeLanguageCode(currentUser.defaultLang) ?? "en-IN";
+  let currentReplyStyle: ReplyStyle =
+    currentLang === "en-IN" ? "english" : "indic";
+  let langJustSwitched = false;
   let currentMood: AiMood = "CALM";
   let configuredTtsKey: string | null = null;
 
@@ -818,6 +969,13 @@ async function handleConnection(
   let activeGoalRemaining = 0;
   let latestPrism: PrismEvaluation | null = null;
   let lastPrismTurnNumber = 0;
+  let highWaterScore = 0;
+  let highWaterBreakdown = {
+    goalAware: 0,
+    thoughtfulPause: 0,
+    clearReasoning: 0,
+    notDismissive: 0,
+  };
   let pastMemories: StoredMemorySession[] = [];
   let recalledMemories: RecalledMemory[] = [];
   let lastMemoryTurnNumber = 0;
@@ -1067,66 +1225,100 @@ async function handleConnection(
       return;
     }
 
+    const leaningToSkip =
+      evaluation.decidedToSkipProbability >= DECIDED_TO_SKIP_THRESHOLD;
+    // Pace conviction smoothly: never decrease, never jump above 85, and never
+    // reach unlock threshold within the first 2 turns.
+    const turnScoreCap =
+      turnNumber <= 1
+        ? TURN_1_MAX_CONVICTION
+        : turnNumber === 2
+          ? TURN_2_MAX_CONVICTION
+          : MAX_CONVICTION_CEILING;
+    const boundedScore = Math.min(turnScoreCap, evaluation.convictionScore);
+    const monotonicScore = Math.max(highWaterScore, boundedScore);
+    highWaterScore = monotonicScore;
+
+    const dimCap =
+      turnNumber <= 1
+        ? TURN_1_MAX_DIMENSION
+        : turnNumber === 2
+          ? TURN_2_MAX_DIMENSION
+          : 100;
+    highWaterBreakdown = {
+      goalAware: Math.max(
+        highWaterBreakdown.goalAware,
+        Math.min(dimCap, evaluation.breakdown.goalAware)
+      ),
+      thoughtfulPause: Math.max(
+        highWaterBreakdown.thoughtfulPause,
+        Math.min(dimCap, evaluation.breakdown.thoughtfulPause)
+      ),
+      clearReasoning: Math.max(
+        highWaterBreakdown.clearReasoning,
+        Math.min(dimCap, evaluation.breakdown.clearReasoning)
+      ),
+      notDismissive: Math.max(
+        highWaterBreakdown.notDismissive,
+        Math.min(dimCap, evaluation.breakdown.notDismissive)
+      ),
+    };
+
+    const pacedEvaluation: PrismEvaluation = {
+      ...evaluation,
+      convictionScore: monotonicScore,
+      breakdown: { ...highWaterBreakdown },
+    };
+
     lastPrismTurnNumber = turnNumber;
-    latestPrism = evaluation;
+    latestPrism = pacedEvaluation;
     sendJsonToBrowser(clientWs, {
       type: "prism_update",
       turnNumber,
-      maxTurns: MAX_DEBATE_TURNS,
-      convictionScore: evaluation.convictionScore,
+      maxTurns: 0,
+      convictionScore: pacedEvaluation.convictionScore,
       threshold: unlockThreshold,
-      isImpulseProbability: evaluation.isImpulseProbability,
-      excuseType: evaluation.excuseType,
-      breakdown: evaluation.breakdown,
+      isImpulseProbability: pacedEvaluation.isImpulseProbability,
+      excuseType: pacedEvaluation.excuseType,
+      breakdown: pacedEvaluation.breakdown,
+      leaningToSkip,
     });
 
     if (verdict !== "in_progress") {
       return;
     }
 
-    // Check explicit decision to skip BEFORE mindful unlock so agreeing to save
-    // never accidentally unlocks the purchase.
-    if (evaluation.decidedToSkipProbability >= DECIDED_TO_SKIP_THRESHOLD) {
-      await vaultSessionAndCreditGoal(
-        "decided_to_skip",
-        evaluation.convictionScore,
-        evaluation.excuseType
-      );
-      return;
-    }
-
-    if (evaluation.convictionScore >= unlockThreshold) {
+    // Option 1: decidedToSkip never auto-vaults or hangs up the call (avoids
+    // false positives from hedging replies). It ONLY blocks mindful_unlock so
+    // agreeing to save can never accidentally unlock the purchase.
+    // Unlock also requires strictly more than 2 turns.
+    if (
+      turnNumber >= MIN_TURNS_FOR_UNLOCK &&
+      !leaningToSkip &&
+      pacedEvaluation.convictionScore >= unlockThreshold
+    ) {
       verdict = "unlocked";
       sendJsonToBrowser(clientWs, {
         type: "verdict",
         outcome: "unlocked",
-        convictionScore: evaluation.convictionScore,
+        convictionScore: pacedEvaluation.convictionScore,
         threshold: unlockThreshold,
         savedAmount: 0,
         reason: "mindful_unlock",
       });
-      saveSessionMemoryEmbedding("unlocked", evaluation.excuseType);
+      saveSessionMemoryEmbedding("unlocked", pacedEvaluation.excuseType);
       await persistSessionUpdate({
         verdict: "unlocked",
-        convictionScore: evaluation.convictionScore,
-        excuseCategory: evaluation.excuseType,
+        convictionScore: pacedEvaluation.convictionScore,
+        excuseCategory: pacedEvaluation.excuseType,
         vaultUntil: null,
       });
       return;
     }
 
-    if (turnNumber >= MAX_DEBATE_TURNS) {
-      await vaultSessionAndCreditGoal(
-        "max_turns",
-        evaluation.convictionScore,
-        evaluation.excuseType
-      );
-      return;
-    }
-
     await persistSessionUpdate({
-      convictionScore: evaluation.convictionScore,
-      excuseCategory: evaluation.excuseType,
+      convictionScore: pacedEvaluation.convictionScore,
+      excuseCategory: pacedEvaluation.excuseType,
     });
   }
 
@@ -1359,26 +1551,47 @@ async function handleConnection(
     currentTurnText = "";
 
     const turnLang = currentLang;
+    const turnReplyStyle: ReplyStyle = isOpeningTurn
+      ? turnLang === "en-IN"
+        ? "english"
+        : "indic"
+      : currentReplyStyle;
     if (!ttsWs) {
       openTtsSocket();
     }
 
     if (isOpeningTurn) {
+      const openingAngle =
+        OPENING_ANGLES[Math.floor(Math.random() * OPENING_ANGLES.length)];
       // Save the synthetic opener anchor so Turn 1 never sends [system, assistant, user].
       pushHistory({
         role: "user",
-        content: `Call just started. I am about to buy "${item}" for ₹${price}. Start the call naturally and ask why I need this right now.`,
+        content: `Call just started. I am considering "${item}" for ₹${price}. ${openingAngle}`,
       });
     }
+
+    // Append a tiny non-persisted language/code-mix cue to the final user turn
+    // so LLM recency bias never keeps replying in a previous turn's language.
+    const requestHistory: ChatMessage[] = conversationHistory.map((m, idx) =>
+      idx === conversationHistory.length - 1 && m.role === "user"
+        ? {
+            role: "user",
+            content: `${m.content}\n${buildTurnLanguageCue(turnLang, turnReplyStyle)}`,
+          }
+        : m
+    );
 
     const messages: ChatMessage[] = [
       {
         role: "system",
         content: buildSystemPrompt({
           userName: currentUser.name,
+          isGuest: isGuestUser,
           item,
           price,
           lang: turnLang,
+          replyStyle: turnReplyStyle,
+          langJustSwitched,
           strictnessLevel,
           turnNumber: isOpeningTurn ? 0 : userTurnCount,
           goalName: activeGoalName,
@@ -1391,7 +1604,7 @@ async function handleConnection(
           recentSpendSummary,
         }),
       },
-      ...conversationHistory,
+      ...requestHistory,
     ];
 
     let moodResolved = false;
@@ -1402,7 +1615,12 @@ async function handleConnection(
     let fullReply = "";
     let sentAnyText = false;
 
-    function emitVisibleAndSpeak(textChunk: string): void {
+    function emitVisibleAndSpeak(rawChunk: string): void {
+      if (rawChunk.length === 0) {
+        return;
+      }
+
+      const textChunk = rawChunk.replace(ANY_MOOD_TAG_REGEX, "");
       if (textChunk.length === 0) {
         return;
       }
@@ -1465,7 +1683,10 @@ async function handleConnection(
           model: chatCfg.model,
           messages,
           stream: true,
-          max_tokens: 220,
+          max_tokens: recalledMemories.length > 0 ? 180 : 130,
+          temperature: DEBATE_CHAT_TEMPERATURE,
+          frequency_penalty: DEBATE_FREQUENCY_PENALTY,
+          presence_penalty: DEBATE_PRESENCE_PENALTY,
           ...(chatCfg.disableReasoning ? { reasoning_effort: null } : {}),
         }),
         signal: abortController.signal,
@@ -1729,21 +1950,34 @@ async function handleConnection(
             break;
           }
 
-          const detected = normalizeLanguageCode(evt.language);
+          const detectedRaw = normalizeLanguageCode(evt.language);
           const confidence = evt.language_confidence;
-          if (
-            detected &&
-            detected !== currentLang &&
-            (confidence === undefined || confidence >= MIN_LANG_SWITCH_CONFIDENCE)
-          ) {
-            currentLang = detected;
+          const langDecision = detectReplyLanguageAndStyle(
+            cleaned,
+            detectedRaw,
+            confidence,
+            currentLang
+          );
+          currentReplyStyle = langDecision.style;
+          if (langDecision.switched) {
+            currentLang = langDecision.lang;
+            langJustSwitched = true;
             ensureTtsConfig(currentLang, currentMood);
+          } else {
+            langJustSwitched = false;
           }
+          console.log("[Lang]", {
+            evtLang: evt.language,
+            confidence,
+            resolved: currentLang,
+            style: currentReplyStyle,
+            switched: langDecision.switched,
+          });
 
           sendJsonToBrowser(clientWs, {
             type: "user_final",
             text: cleaned,
-            ...(evt.language ? { languageCode: evt.language } : {}),
+            languageCode: currentLang,
             ...(typeof confidence === "number" ? { confidence } : {}),
             timestamp: Date.now(),
           });

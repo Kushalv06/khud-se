@@ -115,7 +115,7 @@ authRouter.post("/register", registerIpLimiter, async (req: Request, res: Respon
       passwordHash,
     });
 
-    const token = signAuthToken(user._id.toString(), true);
+    const token = signAuthToken(user._id.toString(), false);
     res.status(201).json({
       token,
       user: toPublicUser(user),
@@ -158,7 +158,7 @@ authRouter.post("/login", loginIpLimiter, async (req: Request, res: Response): P
       return;
     }
 
-    const token = signAuthToken(user._id.toString(), true);
+    const token = signAuthToken(user._id.toString(), false);
     res.status(200).json({
       token,
       user: toPublicUser(user),

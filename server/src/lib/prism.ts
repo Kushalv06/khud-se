@@ -44,6 +44,7 @@ export interface PrismEvaluation {
   convictionScore: number;
   isImpulseProbability: number;
   decidedToSkipProbability: number;
+  genuineNeedProbability: number;
   excuseType: ExcuseType;
   excuseConfidence: number;
   threshold: number;
@@ -195,23 +196,36 @@ export async function evaluateWithPrism(
     const notDismissive = clamp01(notDismissiveA.noul);
     const decidedToSkip = clamp01(decidedToSkipA.noul);
 
-    // Transparent, linear 0-100 score (zero hidden cliff jumps).
-    const convictionScore = Math.round(
-      goalAware * 30 +
-        thoughtfulPause * 30 +
-        clearReasoning * 25 +
-        notDismissive * 15
-    );
-
     const excuseType: ExcuseType = isExcuseType(excuseAnswer.choice)
       ? excuseAnswer.choice
       : "vague_excuse";
     const excuseConfidence = excuseAnswer.probabilities[excuseAnswer.choice] ?? 0;
+    const genuineNeedProbability = clamp01(
+      excuseAnswer.probabilities.genuine_need ?? 0
+    );
+
+    // Fair, universal 0-100 mindful awareness score (zero hardcoded keywords).
+    // Clear honest reasoning gets slightly more weight than reciting the savings goal.
+    const baseScore = Math.round(
+      goalAware * 25 +
+        thoughtfulPause * 25 +
+        clearReasoning * 30 +
+        notDismissive * 20
+    );
+
+    // If Prism itself judges the reason as a sincere, genuine real-world need
+    // (across any domain), do not punish the user for not reciting their goal name.
+    const genuineNeedLift =
+      genuineNeedProbability >= 0.6 && notDismissive >= 0.45
+        ? Math.round(genuineNeedProbability * 78 + notDismissive * 20)
+        : 0;
+    const convictionScore = Math.min(100, Math.max(baseScore, genuineNeedLift));
 
     return {
       convictionScore,
       isImpulseProbability: Number((1 - thoughtfulPause).toFixed(3)),
       decidedToSkipProbability: Number(decidedToSkip.toFixed(3)),
+      genuineNeedProbability: Number(genuineNeedProbability.toFixed(3)),
       excuseType,
       excuseConfidence: Number(excuseConfidence.toFixed(3)),
       threshold,
