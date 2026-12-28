@@ -21,6 +21,7 @@ import { Navbar } from "./components/Navbar";
 import { AuthModal } from "./components/AuthModal";
 import { HeroDemoStage } from "./components/HeroDemoStage";
 import { Reveal } from "./components/MotionPrimitives";
+import { VoiceOrbCanvas } from "./components/VoiceOrbCanvas";
 import { useI18n } from "./i18n/I18nContext";
 import {
   CheckoutPlayground,
@@ -145,6 +146,18 @@ export default function App() {
     item: string;
     price: number;
   } | null>(null);
+  const [isEmbedMode] = useState(
+    () => new URLSearchParams(window.location.search).get("embed") === "1"
+  );
+  const [embedPayload] = useState<{ item: string; price: number }>(() => {
+    const params = new URLSearchParams(window.location.search);
+    const rawItem = params.get("item")?.trim() || "Order";
+    const parsed = Number(params.get("price") ?? 0);
+    const safePrice =
+      Number.isFinite(parsed) && parsed >= 0 ? Math.round(parsed) : 0;
+    return { item: rawItem, price: safePrice };
+  });
+  const lastVerdictOutcomeRef = useRef<"unlocked" | "vaulted" | null>(null);
   const [lastVerdictBanner, setLastVerdictBanner] =
     useState<VerdictBannerState | null>(null);
 
@@ -248,8 +261,47 @@ export default function App() {
     };
   }, [token, refreshAccountData]);
 
+  // Sync KhudSe JWT to the MV3 extension (top-level tabs only)
+  useEffect(() => {
+    if (isEmbedMode || window.top !== window.self) return;
+    window.postMessage(
+      { type: "KHUDSE_SYNC_TOKEN", token: token ?? null },
+      window.location.origin
+    );
+  }, [token, isEmbedMode]);
+
+  // Embedded iframe handshake when launched directly over a checkout page
+  useEffect(() => {
+    if (!isEmbedMode || window.parent === window) return;
+
+    const onMessage = (event: MessageEvent<unknown>) => {
+      const data = event.data;
+      if (
+        !data ||
+        typeof data !== "object" ||
+        (data as { type?: unknown }).type !== "KHUDSE_AUTH_TOKEN"
+      ) {
+        return;
+      }
+      const receivedToken = (data as { token?: unknown }).token;
+      if (typeof receivedToken === "string" && receivedToken.trim().length > 0) {
+        const cleaned = receivedToken.trim();
+        localStorage.setItem(TOKEN_STORAGE_KEY, cleaned);
+        setToken(cleaned);
+      }
+    };
+
+    window.addEventListener("message", onMessage);
+    window.parent.postMessage({ type: "KHUDSE_EMBED_READY" }, "*");
+
+    return () => {
+      window.removeEventListener("message", onMessage);
+    };
+  }, [isEmbedMode]);
+
   // URL param support for Piece 8 Chrome Extension (?item=...&price=...&source=extension)
   useEffect(() => {
+    if (isEmbedMode) return;
     const params = new URLSearchParams(window.location.search);
     const paramItem = params.get("item")?.trim();
     const paramPriceRaw = params.get("price");
@@ -410,8 +462,17 @@ export default function App() {
       if (activeTok) {
         void refreshAccountData(activeTok);
       }
+      if (isEmbedMode && window.parent !== window) {
+        const outcome = lastVerdictOutcomeRef.current;
+        lastVerdictOutcomeRef.current = null;
+        if (outcome) {
+          window.parent.postMessage({ type: "KHUDSE_VERDICT", outcome }, "*");
+        } else {
+          window.parent.postMessage({ type: "KHUDSE_EMBED_CLOSE" }, "*");
+        }
+      }
     }
-  }, [clearVerdictTimer, releaseCallResources, refreshAccountData]);
+  }, [clearVerdictTimer, releaseCallResources, refreshAccountData, isEmbedMode]);
 
   handleEndCallRef.current = handleEndCall;
 
@@ -549,6 +610,7 @@ export default function App() {
       voiceMode === "clone" && hasClonedVoice ? "clone" : "bulbul";
 
     clearVerdictTimer();
+    lastVerdictOutcomeRef.current = null;
     callItemRef.current = trimmedItem;
     setCallError(null);
     setLastVerdictBanner(null);
@@ -795,6 +857,7 @@ export default function App() {
             reason: msg.reason,
           };
           setVerdict(v);
+          lastVerdictOutcomeRef.current = v.outcome;
           setLastVerdictBanner({ ...v, item: callItemRef.current });
           void refreshAccountData(activeToken);
           break;
@@ -913,6 +976,89 @@ export default function App() {
   }
 
   const isCallActive = callStatus === "connecting" || callStatus === "live";
+
+  if (isEmbedMode) {
+    return (
+      <div className="fixed inset-0 flex flex-col items-center justify-center bg-[#0B0D10]/92 px-6 text-center text-[#FCFBF9] backdrop-blur-2xl">
+        {!overlayOpen ? (
+          <div className="flex w-full max-w-sm flex-col items-center gap-4">
+            <VoiceOrbCanvas
+              mode="hero"
+              mood="CALM"
+              aiLevel={0}
+              micLevel={0}
+              isAiSpeaking={false}
+              isUserSpeaking={false}
+              size={148}
+            />
+            <div className="space-y-1.5">
+              <p className="text-xs font-medium text-[#34D399]">
+                KhudSe · Inner Voice
+              </p>
+              <h1 className="text-balance font-serif text-2xl leading-snug text-[#FCFBF9]">
+                {embedPayload.item}
+              </h1>
+              {embedPayload.price > 0 && (
+                <p className="font-mono text-lg font-semibold tabular-nums text-[#A7F3D0]">
+                  ₹{embedPayload.price.toLocaleString("en-IN")}
+                </p>
+              )}
+            </div>
+
+            {callError && (
+              <p className="rounded-xl border border-rose-400/30 bg-rose-500/15 px-3.5 py-2 text-xs text-rose-100">
+                {callError}
+              </p>
+            )}
+
+            <button
+              type="button"
+              disabled={isCallActive}
+              onClick={() => void handlePlaceOrder(embedPayload)}
+              className="mt-2 inline-flex w-full items-center justify-center gap-2 rounded-full bg-[#1B4D3E] py-3.5 text-sm font-semibold text-[#FCFBF9] shadow-[0_10px_28px_-10px_rgba(27,77,62,0.75)] transition-colors hover:bg-[#143B2F] disabled:opacity-60"
+            >
+              <PhoneCallIcon className="h-4 w-4" />
+              <span>Tap to Speak</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() =>
+                window.parent.postMessage({ type: "KHUDSE_EMBED_CLOSE" }, "*")
+              }
+              className="text-xs text-white/50 underline underline-offset-4 transition-colors hover:text-white/85"
+            >
+              Cancel
+            </button>
+          </div>
+        ) : null}
+
+        <LiveCallOverlay
+          isOpen={overlayOpen}
+          callStatus={callStatus}
+          item={callItem}
+          price={callPrice}
+          activeLang={activeLang}
+          currentMood={currentMood}
+          isUserSpeaking={isUserSpeaking}
+          isAiPlaying={isAiPlaying}
+          isAiGenerating={isAiGenerating}
+          messages={messages}
+          userPartial={userPartial}
+          prismState={prismState}
+          threshold={threshold}
+          recalledMemories={recalledMemories}
+          verdict={verdict}
+          error={callError}
+          playerRef={playerRef}
+          micAnalyserRef={micAnalyserRef}
+          onManualVault={handleManualVault}
+          onEndCall={() => void handleEndCall()}
+          onDismissVerdict={handleDismissVerdict}
+        />
+      </div>
+    );
+  }
 
   return (
     <div className="relative min-h-screen bg-[#F6F5F1] text-[#141517]">

@@ -1,11 +1,27 @@
 (() => {
+  if (window.__khudseExtractor) return;
+
   const CHECKOUT_INTENT_RE =
-    /\b(buy now|place order|place your order|proceed to pay|proceed to checkout|pay now|complete order|complete purchase|checkout|order now|pay\s*(?:₹|rs\.?|inr))\b/i;
+    /\b(buy now|buy at\s*(?:₹|rs\.?|inr)|buy with|place order|place your order|proceed to buy|proceed to pay|proceed to checkout|continue to pay|continue to payment|continue to checkout|click to pay|tap to pay|slide to pay|pay now|pay using|make payment|complete order|complete purchase|confirm order|checkout|order now|pay\s*(?:₹|rs\.?|inr))\b/i;
+
+  const ANCHORED_CHECKOUT_RE =
+    /^\s*(buy now|buy at\s*(?:₹|rs\.?|inr)|buy with|place order|place your order|proceed to buy|proceed to pay|proceed to checkout|continue to pay|continue to payment|continue to checkout|click to pay|tap to pay|slide to pay|pay now|pay using|make payment|complete order|complete purchase|confirm order|checkout|order now|pay\s*(?:₹|rs\.?|inr))\b/i;
+
+  const DIGIT_REEL_RE = /^(?:0\s*1\s*2\s*3\s*4\s*5\s*6\s*7\s*8\s*9[\s,]*)+$/;
+
+  const GENERIC_ITEM_TITLE_RE =
+    /^(shopping cart|my cart|cart|my bag|bag|checkout|view cart|order summary|basket|place order)$/i;
+
+  const SHARED_ROW_CART_RE = /\b(add to cart|add to bag)\b/i;
+  const SHARED_ROW_BUY_RE = /\bbuy now\b/i;
 
   const NEGATIVE_INTENT_RE =
     /\b(cancel|track|help|support|login|log in|sign in|sign up|register|remove|delete|apply coupon|logout|log out|wishlist|save for later|share|edit address)\b/i;
 
   const INR_AMOUNT_RE = /(?:₹|rs\.?|inr)\s*([0-9][0-9,]*(?:\.[0-9]{1,2})?)/gi;
+
+  const SKIP_SELF_PRICE_RE =
+    /\b(mrp|you save|saved|save\s*(?:₹|rs\.?|inr)|cashback|emi|\/mo|per month|free delivery|orders above)\b/i;
 
   const SKIP_PRICE_TEXT_RE =
     /\b(mrp|you save|saved|save\s*(?:₹|rs\.?|inr)|discount|off\b|cashback|emi|coupon|original price|was\s*(?:₹|rs\.?|inr)|free delivery above|orders above)\b/i;
@@ -18,9 +34,9 @@
   const LOW_PRIORITY_LABEL_RE = /\b(subtotal|sub total|price|amount|cart total|item total)\b/i;
 
   const SHOPPING_URL_RE =
-    /\/(cart|checkout|bag|pay|payment|order|orders|buy|product|dp|item|items|basket|gp\/product)\b/i;
+    /\/(cart|viewcart|checkout|bag|pay|payment|order|orders|buy|product|dp|p|itm|item|items|basket|gp\/product)\b/i;
 
-  const CART_URL_RE = /\/(cart|checkout|bag|basket|order)\b/i;
+  const CART_URL_RE = /\/(cart|viewcart|checkout|bag|basket|order)\b/i;
 
   const MIN_VALID_INR = 10;
   const MAX_VALID_INR = 5000000;
@@ -29,6 +45,44 @@
     return String(raw || "")
       .replace(/\s+/g, " ")
       .trim();
+  }
+
+  function isDigitReelText(text) {
+    const cleaned = cleanText(text);
+    if (!cleaned || cleaned.length < 10) return false;
+    return DIGIT_REEL_RE.test(cleaned);
+  }
+
+  function isInsideDigitReel(node, stopEl) {
+    let cur = node && node.nodeType === 1 ? node : node?.parentElement;
+    for (let depth = 0; depth < 5 && cur && cur !== stopEl; depth += 1) {
+      if (isDigitReelText(cur.textContent)) return true;
+      cur = cur.parentElement;
+    }
+    return false;
+  }
+
+  function isGenericItemTitle(text) {
+    const cleaned = cleanText(text);
+    return !cleaned || GENERIC_ITEM_TITLE_RE.test(cleaned);
+  }
+
+  function hasButtonMetaAttrs(el) {
+    if (!el || el.nodeType !== 1) return false;
+    return (
+      el.hasAttribute("price") ||
+      el.hasAttribute("data-price") ||
+      el.hasAttribute("text") ||
+      el.hasAttribute("productactionbuttontype") ||
+      el.hasAttribute("actiontype")
+    );
+  }
+
+  function isSharedCartBuyRow(el) {
+    if (!el || el.nodeType !== 1) return false;
+    const raw = cleanText(el.innerText || el.textContent || "");
+    if (!raw || raw.length > 500) return false;
+    return SHARED_ROW_CART_RE.test(raw) && SHARED_ROW_BUY_RE.test(raw);
   }
 
   function parseInrValue(numStr) {
@@ -104,38 +158,46 @@
   function extractPriceFromContainer(container) {
     if (!container) return null;
     const candidates = [];
-    const walker = document.createTreeWalker(container, NodeFilter.SHOW_TEXT);
-    let node;
+    const elements = container.querySelectorAll("span, div, p, strong, b, td, li, h2, h3");
     let index = 0;
 
-    while ((node = walker.nextNode())) {
-      const raw = node.nodeValue || "";
+    for (const el of elements) {
+      if (el.closest("#khudse-ext-host")) continue;
+      if (el.children.length > 4) continue;
+      // Element-level text handles split DOM like <span>₹</span><span>1,499</span>
+      const raw = cleanText(el.innerText || el.textContent || "");
+      if (raw.length === 0 || raw.length > 36) continue;
+      if (isDigitReelText(raw) || isInsideDigitReel(el, container)) continue;
       if (!/(?:₹|rs\.?|inr)/i.test(raw)) continue;
-      const el = node.parentElement;
-      if (!el || el.closest("#khudse-ext-host")) continue;
       if (isElementHiddenOrStruck(el)) continue;
-
-      const rowContext = getContextTextForNode(el);
-      if (SKIP_PRICE_TEXT_RE.test(rowContext) && !HIGH_PRIORITY_LABEL_RE.test(rowContext)) {
+      // Only skip based on this element's OWN short text, never a sibling "62% off" badge
+      if (SKIP_SELF_PRICE_RE.test(raw) && !HIGH_PRIORITY_LABEL_RE.test(raw)) {
         continue;
       }
 
+      const rowContext = getContextTextForNode(el);
       INR_AMOUNT_RE.lastIndex = 0;
       let m;
       while ((m = INR_AMOUNT_RE.exec(raw)) !== null) {
         const val = parseInrValue(m[1]);
         if (val === null) continue;
-        // Skip negative/discount text immediately before the match
         const before = raw.slice(Math.max(0, m.index - 12), m.index);
         if (/[-\u2212]\s*$/.test(before)) continue;
 
         const score = scoreLabelContext(rowContext);
-        candidates.push({ value: val, score, index: index++ });
+        let fontSizeBoost = 0;
+        try {
+          const fs = parseFloat(window.getComputedStyle(el).fontSize || "0");
+          if (fs >= 18) fontSizeBoost = 15;
+        } catch {
+          // Ignore computed style failures.
+        }
+        candidates.push({ value: val, score: score + fontSizeBoost, index: index++ });
       }
     }
 
     if (candidates.length === 0) return null;
-    // Highest semantic label priority wins; tie-break by later row (Grand Total sits at bottom)
+    // Highest semantic label priority (+ large selling price boost) wins; tie-break by later row
     candidates.sort((a, b) => {
       if (b.score !== a.score) return b.score - a.score;
       return b.index - a.index;
@@ -210,23 +272,31 @@
   }
 
   function extractVisibleViewportPrice() {
-    const maxY = Math.max(window.innerHeight * 0.65, 420);
+    const maxY = Math.max(window.innerHeight * 0.72, 480);
     const elements = document.querySelectorAll("span, div, p, strong, b, h2, h3");
     let best = null;
     for (const el of elements) {
-      if (el.children.length > 2) continue;
+      if (el.children.length > 4) continue;
       if (el.closest("#khudse-ext-host")) continue;
-      const text = cleanText(el.textContent);
-      if (text.length === 0 || text.length > 48) continue;
+      const text = cleanText(el.innerText || el.textContent || "");
+      if (text.length === 0 || text.length > 36) continue;
+      if (isDigitReelText(text) || isInsideDigitReel(el, document.body)) continue;
       if (!/(?:₹|rs\.?|inr)/i.test(text)) continue;
-      if (SKIP_PRICE_TEXT_RE.test(text)) continue;
+      if (SKIP_SELF_PRICE_RE.test(text) || SKIP_PRICE_TEXT_RE.test(text)) continue;
       if (isElementHiddenOrStruck(el) || !isVisibleElement(el)) continue;
 
       const rect = el.getBoundingClientRect();
       if (rect.top < 0 || rect.top > maxY) continue;
       const val = extractFirstPriceFromText(text);
       if (val !== null) {
-        const score = scoreLabelContext(getContextTextForNode(el));
+        let score = scoreLabelContext(getContextTextForNode(el));
+        try {
+          const fs = parseFloat(window.getComputedStyle(el).fontSize || "0");
+          if (fs >= 18) score += 25;
+          if (fs >= 24) score += 15;
+        } catch {
+          // Ignore style lookup failure.
+        }
         if (!best || score > best.score) {
           best = { price: val, score };
         }
@@ -270,15 +340,15 @@
       cur = cur.parentElement;
     }
 
-    for (const scope of scopes) {
-      const headingEls = scope.querySelectorAll(
-        '[class*="item-name" i], [class*="product-name" i], [class*="product-title" i], [class*="cart-item" i] a, [class*="line-item" i] a, h2, h3, h4'
-      );
+    const collectTitles = (root, selector) => {
+      const els = root.querySelectorAll(selector);
       const titles = [];
-      for (const el of headingEls) {
+      for (const el of els) {
+        if (el.closest("#khudse-ext-host")) continue;
         if (!isVisibleElement(el)) continue;
         const text = cleanText(el.textContent);
         if (text.length < 3 || text.length > 90) continue;
+        if (isGenericItemTitle(text)) continue;
         if (/(total|subtotal|summary|delivery|address|payment|checkout|coupon|offers)/i.test(text)) {
           continue;
         }
@@ -286,9 +356,27 @@
         if (!titles.includes(text)) titles.push(text);
         if (titles.length >= 4) break;
       }
-      if (titles.length === 1) return titles[0];
-      if (titles.length > 1) return `Cart order on ${hostname}`;
+      return titles;
+    };
+
+    const headingSelector =
+      '[class*="item-name" i], [class*="product-name" i], [class*="product-title" i], [class*="cart-item" i] a, [class*="line-item" i] a, h2, h3, h4';
+    const productLinkSelector = 'a[href*="/p/"], a[href*="/dp/"], a[href*="/product"]';
+
+    for (const scope of scopes) {
+      const headingTitles = collectTitles(scope, headingSelector);
+      if (headingTitles.length === 1) return headingTitles[0];
+      if (headingTitles.length > 1) return `Cart order on ${hostname}`;
+
+      const linkTitles = collectTitles(scope, productLinkSelector);
+      if (linkTitles.length === 1) return linkTitles[0];
+      if (linkTitles.length > 1) return `Cart order on ${hostname}`;
     }
+
+    // Whole-page fallback for SPA cart pages (Flipkart /viewcart, Amazon /cart)
+    const pageLinkTitles = collectTitles(document, productLinkSelector);
+    if (pageLinkTitles.length === 1) return pageLinkTitles[0];
+    if (pageLinkTitles.length > 1) return `Cart order on ${hostname}`;
     return null;
   }
 
@@ -302,21 +390,189 @@
     );
   }
 
+  function getCleanButtonLabel(el) {
+    if (!el || el.nodeType !== 1) return "";
+    const explicit =
+      el.getAttribute("text") ||
+      el.getAttribute("aria-label") ||
+      el.getAttribute("title") ||
+      (typeof el.value === "string" ? el.value : "");
+    const cleanedExplicit = cleanText(explicit);
+    if (cleanedExplicit) {
+      const subtext = cleanText(el.getAttribute("subtext") || "");
+      if (subtext && !cleanedExplicit.toLowerCase().includes(subtext.toLowerCase())) {
+        return cleanText(`${cleanedExplicit} ${subtext}`);
+      }
+      return cleanedExplicit;
+    }
+
+    const parts = [];
+    const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+    let node;
+    while ((node = walker.nextNode())) {
+      const val = node.nodeValue || "";
+      if (!val || !val.trim()) continue;
+      if (isInsideDigitReel(node, el)) continue;
+      const parent = node.parentElement;
+      if (parent && parent.closest("#khudse-ext-host")) continue;
+      if (parent && isElementHiddenOrStruck(parent)) continue;
+      parts.push(val);
+    }
+    const joined = cleanText(parts.join(" "));
+    if (joined) return joined;
+    return getButtonLabel(el);
+  }
+
+  function promoteToAttributedButton(node) {
+    if (!node || hasButtonMetaAttrs(node)) return node;
+    let baseRect;
+    try {
+      baseRect = node.getBoundingClientRect();
+    } catch {
+      return node;
+    }
+    let parent = node.parentElement;
+    for (let up = 0; up < 3 && parent; up += 1) {
+      if (parent === document.body || parent === document.documentElement) break;
+      if (parent.id === "khudse-ext-host" || isSharedCartBuyRow(parent)) break;
+      let pRect;
+      try {
+        pRect = parent.getBoundingClientRect();
+      } catch {
+        break;
+      }
+      const sameBox =
+        Math.abs(pRect.width - baseRect.width) <= 8 &&
+        Math.abs(pRect.height - baseRect.height) <= 8;
+      if (sameBox && hasButtonMetaAttrs(parent)) {
+        return parent;
+      }
+      parent = parent.parentElement;
+    }
+    return node;
+  }
+
   function isCheckoutButton(el) {
     if (!el || typeof el.closest !== "function") return null;
     if (el.closest("#khudse-ext-host")) return null;
 
-    const btn = el.closest("button, a, input[type='submit'], [role='button']");
-    if (!btn) return null;
-    if (btn.closest("#khudse-ext-host")) return null;
-    if (btn.disabled || btn.getAttribute("aria-disabled") === "true") return null;
+    // 1. Standard semantic button / link / role="button"
+    const semantic = el.closest("button, a, input[type='submit'], [role='button']");
+    if (semantic && !semantic.closest("#khudse-ext-host")) {
+      if (!semantic.disabled && semantic.getAttribute("aria-disabled") !== "true") {
+        const text = getCleanButtonLabel(semantic);
+        if (
+          text.length > 0 &&
+          text.length <= 70 &&
+          !NEGATIVE_INTENT_RE.test(text) &&
+          CHECKOUT_INTENT_RE.test(text)
+        ) {
+          return promoteToAttributedButton(semantic);
+        }
+      }
+    }
 
-    const text = getButtonLabel(btn);
-    if (text.length === 0 || text.length > 60) return null;
-    if (NEGATIVE_INTENT_RE.test(text)) return null;
-    if (!CHECKOUT_INTENT_RE.test(text)) return null;
+    // 2. Fallback for styled <div> / <span> React & React Native Web buttons
+    // (Flipkart, Meesho, Swiggy, Zomato, Blinkit)
+    let node = el.nodeType === 1 ? el : el.parentElement;
+    for (let depth = 0; depth < 12 && node; depth += 1) {
+      if (node === document.body || node === document.documentElement) break;
+      if (node.id === "khudse-ext-host" || node.closest("#khudse-ext-host")) break;
+      if (node.disabled || node.getAttribute("aria-disabled") === "true") break;
 
-    return btn;
+      let rect;
+      try {
+        rect = node.getBoundingClientRect();
+      } catch {
+        node = node.parentElement;
+        continue;
+      }
+
+      if (rect.width < 48 || rect.width > 440 || rect.height < 22 || rect.height > 100) {
+        node = node.parentElement;
+        continue;
+      }
+
+      // Shared-row safety guard: never match a container holding both "Add to cart" and "Buy now"
+      if (isSharedCartBuyRow(node)) break;
+
+      const label = getCleanButtonLabel(node);
+      if (label && label.length <= 70 && !NEGATIVE_INTENT_RE.test(label)) {
+        let cursor = "";
+        try {
+          cursor = window.getComputedStyle(node).cursor || "";
+        } catch {
+          cursor = "";
+        }
+        const role = node.getAttribute("role");
+        const isInteractive =
+          cursor === "pointer" ||
+          node.tabIndex >= 0 ||
+          typeof node.onclick === "function" ||
+          node.hasAttribute("aria-label") ||
+          node.hasAttribute("productactionbuttontype") ||
+          node.hasAttribute("actiontype");
+
+        if (isInteractive && CHECKOUT_INTENT_RE.test(label)) {
+          return promoteToAttributedButton(node);
+        }
+
+        // Plain React Native Web <div> (cursor: "auto", no role)
+        if (!role && cursor === "auto") {
+          const baseLabel = label
+            .replace(/\s*(?:at\s*|a\s*t\s*)?(?:₹|rs\.?|inr)\s*[0-9,.\s]*$/i, "")
+            .trim();
+          if (
+            baseLabel.length > 0 &&
+            baseLabel.length <= 28 &&
+            ANCHORED_CHECKOUT_RE.test(baseLabel)
+          ) {
+            return promoteToAttributedButton(node);
+          }
+        }
+      }
+
+      node = node.parentElement;
+    }
+
+    return null;
+  }
+
+  function extractPriceFromButtonAttrs(buttonEl) {
+    let cur = buttonEl;
+    let baseRect = null;
+    try {
+      baseRect = buttonEl.getBoundingClientRect();
+    } catch {
+      baseRect = null;
+    }
+    for (let depth = 0; depth < 3 && cur; depth += 1) {
+      if (cur === document.body || cur === document.documentElement) break;
+      if (depth > 0 && baseRect) {
+        try {
+          const pRect = cur.getBoundingClientRect();
+          const sameBox =
+            Math.abs(pRect.width - baseRect.width) <= 8 &&
+            Math.abs(pRect.height - baseRect.height) <= 8;
+          if (!sameBox) break;
+        } catch {
+          break;
+        }
+      }
+      const rawPriceAttr =
+        cur.getAttribute("price") || cur.getAttribute("data-price") || "";
+      if (rawPriceAttr) {
+        const attrVal = parseInrValue(rawPriceAttr);
+        if (attrVal !== null) return attrVal;
+      }
+      const subtext = cur.getAttribute("subtext") || "";
+      if (subtext) {
+        const subVal = extractFirstPriceFromText(subtext);
+        if (subVal !== null) return subVal;
+      }
+      cur = cur.parentElement;
+    }
+    return null;
   }
 
   function extractPurchaseContext(buttonEl) {
@@ -327,17 +583,26 @@
     let price = 0;
     let priceConfidence = "low";
 
-    // Signal A: Price right inside the clicked button (e.g. "Pay ₹480")
-    const btnPrice = extractFirstPriceFromText(getButtonLabel(buttonEl));
-    if (btnPrice !== null) {
-      price = btnPrice;
+    // Signal 0: Explicit price / data-price / subtext attributes on button (or same-size parent)
+    const attrPrice = extractPriceFromButtonAttrs(buttonEl);
+    if (attrPrice !== null) {
+      price = attrPrice;
       priceConfidence = "high";
     }
 
-    // Signal B: Walk up up to 6 parent containers with semantic total ranking
+    // Signal A: Price right inside the clicked button (e.g. "Pay ₹480")
+    if (price === 0) {
+      const btnPrice = extractFirstPriceFromText(getCleanButtonLabel(buttonEl));
+      if (btnPrice !== null) {
+        price = btnPrice;
+        priceConfidence = "high";
+      }
+    }
+
+    // Signal B: Walk up up to 8 parent containers with semantic total ranking
     if (price === 0) {
       let cur = buttonEl.parentElement;
-      for (let depth = 0; depth < 6 && cur; depth += 1) {
+      for (let depth = 0; depth < 8 && cur; depth += 1) {
         const res = extractPriceFromContainer(cur);
         if (res && res.price > 0) {
           price = res.price;
@@ -387,12 +652,13 @@
     // Signal A: JSON-LD Product name
     if (jsonLdProducts.length > 0) {
       const candidate = cleanText(jsonLdProducts[0].name);
-      if (candidate.length >= 2) itemName = candidate;
+      if (candidate.length >= 2 && !isGenericItemTitle(candidate)) itemName = candidate;
     }
 
     // Signal B: Cart item list
     if (!itemName && CART_URL_RE.test(urlStr)) {
-      itemName = extractItemFromCartContainer(buttonEl, hostname);
+      const cartItem = extractItemFromCartContainer(buttonEl, hostname);
+      if (cartItem && !isGenericItemTitle(cartItem)) itemName = cartItem;
     }
 
     // Signal C: Visible H1
@@ -404,6 +670,7 @@
         const text = cleanText(h1.textContent);
         if (text.length < 3 || text.length > 90) continue;
         if (text.toLowerCase() === hostRoot) continue;
+        if (isGenericItemTitle(text)) continue;
         itemName = text;
         break;
       }
@@ -416,7 +683,7 @@
         ?.getAttribute("content");
       const rawTitle = ogTitle || document.title || "";
       const stripped = stripSiteSuffix(rawTitle, hostname);
-      if (stripped.length >= 3) itemName = stripped;
+      if (stripped.length >= 3 && !isGenericItemTitle(stripped)) itemName = stripped;
     }
 
     return {

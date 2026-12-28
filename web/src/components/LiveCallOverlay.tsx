@@ -140,6 +140,18 @@ export function LiveCallOverlay({
 }: LiveCallOverlayProps) {
   const [showTranscript, setShowTranscript] = useState(false);
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
+  const [viewportHeight, setViewportHeight] = useState(() =>
+    typeof window !== "undefined" ? window.innerHeight : 800
+  );
+
+  useEffect(() => {
+    const onResize = () => setViewportHeight(window.innerHeight);
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
+
+  const orbSize =
+    viewportHeight < 660 ? 140 : viewportHeight < 760 ? 176 : 224;
 
   useEffect(() => {
     if (!isOpen) {
@@ -214,13 +226,13 @@ export function LiveCallOverlay({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex flex-col items-center justify-between bg-[#0B0D10]/90 px-5 py-6 text-[#F6F5F1] backdrop-blur-2xl sm:px-8 sm:py-7 lg:px-14 animate-overlay-in"
+      className="fixed inset-0 z-50 flex h-dvh flex-col items-center justify-between overflow-hidden bg-[#0B0D10]/90 px-4 py-4 text-[#F6F5F1] backdrop-blur-2xl sm:px-8 sm:py-5 lg:px-14 animate-overlay-in"
       role="dialog"
       aria-modal="true"
       aria-label="Live call with your Inner Voice"
     >
       {/* Minimal top row */}
-      <div className="flex w-full max-w-6xl flex-wrap items-center justify-center gap-2.5 sm:justify-between">
+      <div className="flex w-full max-w-6xl shrink-0 flex-wrap items-center justify-center gap-2.5 sm:justify-between">
         <div className="flex flex-wrap items-center justify-center gap-2">
           <span className="rounded-full border border-white/10 bg-white/[0.04] px-4 py-1.5 text-xs font-medium text-white/85">
             {item}
@@ -260,8 +272,8 @@ export function LiveCallOverlay({
       </div>
 
       {/* Center stage: centered orb + wide editorial captions + organic energy bar & liquid blobs */}
-      <div className="flex w-full max-w-6xl flex-1 flex-col items-center justify-center gap-5 py-3">
-        <div className="relative flex items-center justify-center">
+      <div className="flex min-h-0 w-full max-w-6xl flex-1 flex-col items-center justify-center gap-3 overflow-y-auto py-2 sm:gap-4">
+        <div className="relative flex shrink-0 items-center justify-center">
           <VoiceOrbCanvas
             mode="call"
             mood={currentMood}
@@ -269,7 +281,7 @@ export function LiveCallOverlay({
             micAnalyserRef={micAnalyserRef}
             isAiSpeaking={isAiSpeaking}
             isUserSpeaking={isUserSpeaking}
-            size={224}
+            size={orbSize}
           />
         </div>
 
@@ -311,8 +323,8 @@ export function LiveCallOverlay({
             </button>
           </div>
         ) : (
-          <div className="flex min-h-[104px] w-full flex-col items-center justify-center gap-3 px-2 text-center sm:px-6">
-            <p className="w-full max-w-xl text-balance font-serif text-[25px] leading-[1.28] tracking-[-0.01em] text-[#FCFBF9] sm:text-[31px] md:max-w-3xl lg:max-w-4xl lg:text-[36px] xl:max-w-5xl">
+          <div className="flex min-h-[64px] w-full flex-col items-center justify-center gap-3 px-2 text-center sm:min-h-[96px] sm:px-6">
+            <p className="w-full max-w-xl text-balance font-serif text-[21px] leading-[1.28] tracking-[-0.01em] text-[#FCFBF9] sm:text-[28px] md:max-w-3xl lg:max-w-4xl lg:text-[34px] xl:max-w-5xl">
               {latestAi ? (
                 <AiSyncedCaption
                   entry={latestAi}
@@ -415,7 +427,7 @@ export function LiveCallOverlay({
       </div>
 
       {/* Bottom action dock */}
-      <div className="flex items-center gap-3.5">
+      <div className="flex shrink-0 items-center gap-3.5 pt-2">
         <button
           type="button"
           disabled={Boolean(verdict) || callStatus !== "live"}

@@ -70,8 +70,19 @@ export function rawDataToBuffer(data: RawData): Buffer {
   return Buffer.from(data);
 }
 
+export function stripEmDashes(text: string): string {
+  return text
+    .replace(/\s*\u2014\s*/g, ", ")
+    .replace(/\s+\u2013\s+/g, ", ")
+    .replace(/,\s*([,.!?।])/g, "$1")
+    .replace(/\s+([,.!?।])/g, "$1")
+    .replace(/,\s*,+/g, ", ");
+}
+
 export function normalizeTranscriptText(raw?: string): string {
-  return (raw ?? "").replace(/\s+/g, " ").trim();
+  return stripEmDashes(raw ?? "")
+    .replace(/\s+/g, " ")
+    .trim();
 }
 
 export function safeCloseCode(code: number): number {

@@ -1,4 +1,8 @@
 (() => {
+  if (window.__khudseContentLoaded) return;
+  window.__khudseContentLoaded = true;
+  document.getElementById("khudse-ext-host")?.remove();
+
   const DEFAULT_SETTINGS = {
     enabled: true,
     whitelist: [],
@@ -8,9 +12,31 @@
   let settings = { ...DEFAULT_SETTINGS };
   let bypassUntil = 0;
   let lastTargetEl = null;
+  let lastInterceptAt = 0;
   let hostEl = null;
+  let activeMessageHandler = null;
+  let frameReadyTimer = null;
+  let listenersTornDown = false;
+
+  function isContextAlive() {
+    try {
+      return Boolean(chrome && chrome.runtime && chrome.runtime.id);
+    } catch {
+      return false;
+    }
+  }
+
+  function getScreenMetrics() {
+    return {
+      availWidth: window.screen.availWidth,
+      availHeight: window.screen.availHeight,
+      availLeft: window.screen.availLeft || 0,
+      availTop: window.screen.availTop || 0,
+    };
+  }
 
   function loadSettings() {
+    if (!isContextAlive()) return;
     try {
       chrome.storage.sync.get(DEFAULT_SETTINGS, (items) => {
         if (chrome.runtime.lastError || !items) return;
@@ -30,34 +56,44 @@
 
   loadSettings();
 
-  try {
-    chrome.storage.onChanged.addListener((changes, areaName) => {
-      if (areaName !== "sync") return;
-      if (changes.enabled) {
-        settings.enabled = Boolean(changes.enabled.newValue);
-      }
-      if (changes.whitelist) {
-        settings.whitelist = Array.isArray(changes.whitelist.newValue)
-          ? changes.whitelist.newValue
-          : [];
-      }
-      if (changes.appUrl && typeof changes.appUrl.newValue === "string") {
-        settings.appUrl = changes.appUrl.newValue.trim() || DEFAULT_SETTINGS.appUrl;
-      }
-    });
-  } catch {
-    // Ignore invalidated context errors on stale tabs.
+  if (isContextAlive()) {
+    try {
+      chrome.storage.onChanged.addListener((changes, areaName) => {
+        if (!isContextAlive()) {
+          teardownExtensionListeners();
+          return;
+        }
+        if (areaName !== "sync") return;
+        if (changes.enabled) {
+          settings.enabled = Boolean(changes.enabled.newValue);
+        }
+        if (changes.whitelist) {
+          settings.whitelist = Array.isArray(changes.whitelist.newValue)
+            ? changes.whitelist.newValue
+            : [];
+        }
+        if (changes.appUrl && typeof changes.appUrl.newValue === "string") {
+          settings.appUrl = changes.appUrl.newValue.trim() || DEFAULT_SETTINGS.appUrl;
+        }
+      });
+    } catch {
+      // Ignore invalidated context errors on stale tabs.
+    }
   }
 
-  function formatInr(amount) {
-    try {
-      return `₹${Math.round(amount).toLocaleString("en-IN")}`;
-    } catch {
-      return `₹${Math.round(amount)}`;
+  function clearFrameReadyTimer() {
+    if (frameReadyTimer !== null) {
+      window.clearTimeout(frameReadyTimer);
+      frameReadyTimer = null;
     }
   }
 
   function removePauseSheet() {
+    clearFrameReadyTimer();
+    if (activeMessageHandler) {
+      window.removeEventListener("message", activeMessageHandler);
+      activeMessageHandler = null;
+    }
     if (hostEl) {
       hostEl.remove();
       hostEl = null;
@@ -72,6 +108,63 @@
     }
   }
 
+  function onRuntimeMessage(msg) {
+    if (!msg || typeof msg !== "object") return;
+    if (msg.type === "KHUDSE_VERDICT") {
+      if (msg.outcome === "unlocked") {
+        proceedOriginalAction();
+      } else {
+        removePauseSheet();
+      }
+    }
+  }
+
+  if (isContextAlive()) {
+    try {
+      chrome.runtime.onMessage.addListener(onRuntimeMessage);
+    } catch {
+      // Ignore invalidated context errors on stale tabs.
+    }
+  }
+
+  function teardownExtensionListeners() {
+    if (listenersTornDown) return;
+    listenersTornDown = true;
+    window.removeEventListener("pointerdown", onPointerDown, true);
+    window.removeEventListener("pointerup", onPointerUp, true);
+    window.removeEventListener("mousedown", onMouseDown, true);
+    window.removeEventListener("mouseup", onMouseUp, true);
+    window.removeEventListener("click", onClick, true);
+    window.removeEventListener("submit", onSubmit, true);
+    window.removeEventListener("pageshow", onPageShow);
+    try {
+      chrome?.runtime?.onMessage?.removeListener?.(onRuntimeMessage);
+    } catch {
+      // Ignore invalidated runtime errors.
+    }
+    removePauseSheet();
+  }
+
+  function resolveCallIframeUrl(ctx) {
+    if (!isContextAlive()) return null;
+    try {
+      const base = chrome.runtime.getURL("call/ext-call.html");
+      if (!base || base.startsWith("chrome-extension://invalid/")) {
+        return null;
+      }
+      const safePrice =
+        Number.isFinite(Number(ctx.price)) && Number(ctx.price) >= 0
+          ? Math.round(Number(ctx.price))
+          : 0;
+      return {
+        src: `${base}?item=${encodeURIComponent(ctx.item)}&price=${safePrice}`,
+        origin: new URL(base).origin,
+      };
+    } catch {
+      return null;
+    }
+  }
+
   function proceedOriginalAction() {
     const target = lastTargetEl;
     removePauseSheet();
@@ -79,17 +172,25 @@
     if (target && target.isConnected) {
       window.setTimeout(() => {
         try {
+          const eventOpts = { bubbles: true, cancelable: true, button: 0 };
+          if (typeof PointerEvent === "function") {
+            target.dispatchEvent(new PointerEvent("pointerdown", eventOpts));
+            target.dispatchEvent(new PointerEvent("pointerup", eventOpts));
+          } else {
+            target.dispatchEvent(new MouseEvent("pointerdown", eventOpts));
+            target.dispatchEvent(new MouseEvent("pointerup", eventOpts));
+          }
           if (typeof target.click === "function") {
             target.click();
           }
         } catch {
           // Ignore host-page re-render click errors.
         }
-      }, 30);
+      }, 40);
     }
   }
 
-  function showKhudSePauseSheet(targetEl, ctx) {
+  function showKhudSePauseSheet(targetEl, frameTarget, ctx) {
     removePauseSheet();
     lastTargetEl = targetEl;
 
@@ -110,193 +211,160 @@
         display: flex;
         align-items: center;
         justify-content: center;
-        padding: 20px;
-        background: rgba(11, 13, 16, 0.82);
+        padding: 0;
+        background: rgba(11, 13, 16, 0.88);
         backdrop-filter: blur(14px);
         -webkit-backdrop-filter: blur(14px);
         animation: ksFadeIn 220ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
       }
-      .card {
-        width: 100%;
-        max-width: 400px;
-        border-radius: 24px;
-        background: #141517;
-        border: 1px solid rgba(255, 255, 255, 0.12);
-        box-shadow: 0 28px 64px -18px rgba(0, 0, 0, 0.6);
-        padding: 26px 24px 20px;
-        color: #FCFBF9;
-        text-align: center;
-        animation: ksRise 280ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
-      }
-      .brand {
-        display: inline-flex;
+      .fallback-shell {
+        position: absolute;
+        inset: 0;
+        z-index: 1;
+        display: flex;
+        flex-direction: column;
         align-items: center;
-        gap: 8px;
-        padding: 5px 12px 5px 6px;
-        border-radius: 999px;
-        background: rgba(255, 255, 255, 0.06);
-        border: 1px solid rgba(255, 255, 255, 0.1);
-        font-size: 12px;
-        font-weight: 500;
-        color: rgba(252, 251, 249, 0.86);
+        justify-content: center;
+        gap: 12px;
+        color: rgba(246, 245, 241, 0.82);
+        font-size: 14px;
       }
-      .badge {
-        width: 22px;
-        height: 22px;
+      .fallback-spinner {
+        width: 28px;
+        height: 28px;
         border-radius: 999px;
-        background: #1B4D3E;
+        border: 2px solid rgba(255, 255, 255, 0.16);
+        border-top-color: #34d399;
+        animation: ksSpin 750ms linear infinite;
+      }
+      .fallback-close {
+        position: absolute;
+        top: 18px;
+        right: 18px;
+        width: 36px;
+        height: 36px;
+        border-radius: 999px;
+        border: 1px solid rgba(255, 255, 255, 0.16);
+        background: rgba(20, 21, 23, 0.72);
+        color: rgba(246, 245, 241, 0.9);
+        font-size: 20px;
+        line-height: 1;
+        cursor: pointer;
         display: flex;
         align-items: center;
         justify-content: center;
-        color: #FCFBF9;
       }
-      .item {
-        margin: 18px 0 6px;
-        font-family: Georgia, "Times New Roman", serif;
-        font-size: 22px;
-        line-height: 1.25;
-        font-weight: 400;
-        color: #FCFBF9;
-        word-break: break-word;
+      .fallback-close:hover {
+        background: rgba(255, 255, 255, 0.14);
       }
-      .price {
-        margin: 0;
-        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-        font-size: 18px;
-        font-weight: 600;
-        color: #34D399;
-        font-variant-numeric: tabular-nums;
-      }
-      .host-note {
-        margin: 4px 0 22px;
-        font-size: 12px;
-        color: rgba(252, 251, 249, 0.52);
-      }
-      .btn-primary {
-        width: 100%;
-        border: none;
-        border-radius: 999px;
-        background: #1B4D3E;
-        color: #FCFBF9;
-        padding: 13px 20px;
-        font-size: 14px;
-        font-weight: 600;
-        cursor: pointer;
-        transition: background-color 160ms ease, transform 140ms ease;
-        box-shadow: 0 10px 24px -10px rgba(27, 77, 62, 0.65);
-      }
-      .btn-primary:hover { background: #143B2F; transform: translateY(-1px); }
-      .btn-secondary {
-        width: 100%;
-        margin-top: 10px;
-        border-radius: 999px;
-        background: rgba(255, 255, 255, 0.08);
-        border: 1px solid rgba(255, 255, 255, 0.14);
-        color: #FCFBF9;
-        padding: 11px 18px;
-        font-size: 13px;
-        font-weight: 500;
-        cursor: pointer;
-        transition: background-color 160ms ease;
-      }
-      .btn-secondary:hover { background: rgba(255, 255, 255, 0.14); }
-      .btn-link {
-        margin-top: 14px;
-        background: none;
-        border: none;
-        color: rgba(252, 251, 249, 0.48);
-        font-size: 12px;
-        cursor: pointer;
-        text-decoration: underline;
-        text-underline-offset: 3px;
-        padding: 4px 8px;
-        transition: color 140ms ease;
-      }
-      .btn-link:hover { color: rgba(252, 251, 249, 0.85); }
       @keyframes ksFadeIn {
         from { opacity: 0; }
         to { opacity: 1; }
       }
-      @keyframes ksRise {
-        from { opacity: 0; transform: translateY(10px) scale(0.97); }
-        to { opacity: 1; transform: translateY(0) scale(1); }
+      @keyframes ksSpin {
+        to { transform: rotate(360deg); }
       }
     `;
 
     const backdrop = document.createElement("div");
     backdrop.className = "backdrop";
 
-    const card = document.createElement("div");
-    card.className = "card";
-    card.setAttribute("role", "dialog");
-    card.setAttribute("aria-modal", "true");
-    card.setAttribute("aria-label", "KhudSe checkout pause");
+    const fallbackShell = document.createElement("div");
+    fallbackShell.className = "fallback-shell";
 
-    const skipLabel =
-      ctx.price > 0 ? `Skip & Save ${formatInr(ctx.price)}` : "Pause & Skip";
+    const spinner = document.createElement("div");
+    spinner.className = "fallback-spinner";
 
-    card.innerHTML = `
-      <div class="brand">
-        <span class="badge" aria-hidden="true">
-          <svg viewBox="0 0 24 24" width="13" height="13" fill="none">
-            <rect x="4.5" y="5" width="3.5" height="14" rx="1.75" fill="currentColor"></rect>
-            <path d="M11.5 6.2C14.2 7.6 15.5 9.6 15.5 12C15.5 14.4 14.2 16.4 11.5 17.8" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"></path>
-            <path d="M16.2 4.5C19.4 6.5 21 9.1 21 12C21 14.9 19.4 17.5 16.2 19.5" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-opacity="0.6"></path>
-          </svg>
-        </span>
-        <span>KhudSe · Pause for 30 seconds</span>
-      </div>
-      <h2 class="item"></h2>
-      ${ctx.price > 0 ? `<p class="price">${formatInr(ctx.price)}</p>` : ""}
-      <p class="host-note"></p>
-      <button type="button" class="btn-primary" data-action="call">Answer Inner Voice Call</button>
-      <button type="button" class="btn-secondary" data-action="skip"></button>
-      <button type="button" class="btn-link" data-action="continue">Continue to Checkout</button>
-    `;
+    const loaderText = document.createElement("div");
+    loaderText.textContent = "Connecting to your inner voice...";
 
-    card.querySelector(".item").textContent = ctx.item;
-    card.querySelector(".host-note").textContent = `Detected on ${ctx.hostname}`;
-    card.querySelector('[data-action="skip"]').textContent = skipLabel;
+    const closeBtn = document.createElement("button");
+    closeBtn.type = "button";
+    closeBtn.className = "fallback-close";
+    closeBtn.setAttribute("aria-label", "Close KhudSe overlay");
+    closeBtn.textContent = "\u00d7";
+    closeBtn.addEventListener("click", () => removePauseSheet());
 
-    card.querySelector('[data-action="call"]').addEventListener("click", () => {
-      try {
-        chrome.runtime.sendMessage({
-          type: "OPEN_KHUDSE_CALL",
-          item: ctx.item,
-          price: ctx.price,
-          sourceUrl: window.location.href,
-        });
-      } catch {
-        // Ignore if background worker is unavailable.
-      }
-      removePauseSheet();
-    });
+    fallbackShell.appendChild(spinner);
+    fallbackShell.appendChild(loaderText);
+    fallbackShell.appendChild(closeBtn);
 
-    card.querySelector('[data-action="skip"]').addEventListener("click", () => {
-      removePauseSheet();
-    });
+    const iframe = document.createElement("iframe");
+    iframe.src = frameTarget.src;
+    iframe.allow = "microphone; autoplay";
+    iframe.style.cssText =
+      "position:relative;z-index:2;width:100%;height:100%;border:0;background:transparent;display:block;";
+    iframe.setAttribute("title", "KhudSe Live Inner Voice Call");
 
-    card.querySelector('[data-action="continue"]').addEventListener("click", () => {
-      proceedOriginalAction();
-    });
-
-    backdrop.addEventListener("click", (e) => {
-      if (e.target === backdrop) {
-        removePauseSheet();
-      }
-    });
-
+    backdrop.appendChild(fallbackShell);
+    backdrop.appendChild(iframe);
     shadow.appendChild(style);
     shadow.appendChild(backdrop);
-    backdrop.appendChild(card);
+
+    activeMessageHandler = (event) => {
+      if (event.origin !== frameTarget.origin) return;
+      if (event.source !== iframe.contentWindow) return;
+      const data = event.data;
+      if (!data || typeof data !== "object") return;
+
+      if (data.type === "KHUDSE_FRAME_READY") {
+        clearFrameReadyTimer();
+        fallbackShell.remove();
+        return;
+      }
+
+      if (data.type === "KHUDSE_VERDICT") {
+        if (data.outcome === "unlocked") {
+          proceedOriginalAction();
+        } else {
+          removePauseSheet();
+        }
+        return;
+      }
+
+      if (data.type === "KHUDSE_EMBED_CLOSE") {
+        removePauseSheet();
+      }
+    };
+
+    // Append host only after iframe and listeners are fully constructed.
     document.documentElement.appendChild(host);
     hostEl = host;
+    window.addEventListener("message", activeMessageHandler);
     window.addEventListener("keydown", handleEscape, true);
+
+    frameReadyTimer = window.setTimeout(() => {
+      frameReadyTimer = null;
+      if (isContextAlive()) {
+        try {
+          chrome.runtime.sendMessage({
+            type: "OPEN_CALL_WINDOW",
+            item: ctx.item,
+            price: ctx.price,
+            screen: getScreenMetrics(),
+          });
+        } catch {
+          // Ignore sendMessage failures on stale tabs.
+        }
+      }
+      removePauseSheet();
+    }, 2500);
   }
 
   function maybeInterceptEvent(event, candidateEl) {
+    if (!isContextAlive()) {
+      teardownExtensionListeners();
+      return;
+    }
     if (!settings.enabled || Date.now() < bypassUntil) return;
-    if (hostEl) return;
+    if (
+      (event.type === "pointerdown" || event.type === "mousedown") &&
+      typeof event.button === "number" &&
+      event.button !== 0
+    ) {
+      return;
+    }
+
     const hostname = window.location.hostname.replace(/^www\./, "");
     if (
       settings.whitelist.includes(window.location.hostname) ||
@@ -305,6 +373,24 @@
       return;
     }
 
+    // Swallow the trailing click/mousedown from a pointerdown we already intercepted
+    if (
+      Date.now() - lastInterceptAt < 600 &&
+      lastTargetEl &&
+      candidateEl &&
+      typeof candidateEl.closest === "function" &&
+      (candidateEl === lastTargetEl || lastTargetEl.contains(candidateEl))
+    ) {
+      event.preventDefault();
+      event.stopPropagation();
+      if (typeof event.stopImmediatePropagation === "function") {
+        event.stopImmediatePropagation();
+      }
+      return;
+    }
+
+    if (hostEl) return;
+
     const extractor = window.__khudseExtractor;
     if (!extractor) return;
     const btn = extractor.isCheckoutButton(candidateEl);
@@ -312,29 +398,79 @@
     const ctx = extractor.extractPurchaseContext(btn);
     if (ctx.price <= 0 && ctx.confidence === "low") return;
 
+    // Resolve and validate iframe URL BEFORE preventing the click or appending a backdrop.
+    const frameTarget = resolveCallIframeUrl(ctx);
+    if (!frameTarget) {
+      teardownExtensionListeners();
+      return;
+    }
+
+    lastInterceptAt = Date.now();
     event.preventDefault();
     event.stopPropagation();
     if (typeof event.stopImmediatePropagation === "function") {
       event.stopImmediatePropagation();
     }
-    showKhudSePauseSheet(btn, ctx);
+    showKhudSePauseSheet(btn, frameTarget, ctx);
   }
 
-  document.addEventListener(
-    "click",
-    (event) => {
-      maybeInterceptEvent(event, event.target);
-    },
-    true
-  );
+  function maybeSwallowReleaseEvent(event) {
+    if (!isContextAlive()) {
+      teardownExtensionListeners();
+      return;
+    }
+    if (Date.now() - lastInterceptAt >= 600) return;
+    const target = event.target;
+    if (
+      target &&
+      typeof target.closest === "function" &&
+      target.closest("#khudse-ext-host")
+    ) {
+      return;
+    }
+    event.preventDefault();
+    event.stopPropagation();
+    if (typeof event.stopImmediatePropagation === "function") {
+      event.stopImmediatePropagation();
+    }
+  }
 
-  document.addEventListener(
-    "submit",
-    (event) => {
-      const submitter = event.submitter || event.target;
-      maybeInterceptEvent(event, submitter);
-    },
-    true
-  );
+  function onPointerDown(event) {
+    maybeInterceptEvent(event, event.target);
+  }
+
+  function onPointerUp(event) {
+    maybeSwallowReleaseEvent(event);
+  }
+
+  function onMouseDown(event) {
+    maybeInterceptEvent(event, event.target);
+  }
+
+  function onMouseUp(event) {
+    maybeSwallowReleaseEvent(event);
+  }
+
+  function onClick(event) {
+    maybeInterceptEvent(event, event.target);
+  }
+
+  function onSubmit(event) {
+    const submitter = event.submitter || event.target;
+    maybeInterceptEvent(event, submitter);
+  }
+
+  function onPageShow(event) {
+    if (event.persisted) {
+      removePauseSheet();
+    }
+  }
+
+  window.addEventListener("pointerdown", onPointerDown, true);
+  window.addEventListener("pointerup", onPointerUp, true);
+  window.addEventListener("mousedown", onMouseDown, true);
+  window.addEventListener("mouseup", onMouseUp, true);
+  window.addEventListener("click", onClick, true);
+  window.addEventListener("submit", onSubmit, true);
+  window.addEventListener("pageshow", onPageShow);
 })();
-

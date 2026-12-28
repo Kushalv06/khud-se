@@ -208,7 +208,12 @@ export function AiSyncedCaption({
         }
       } else if (hasStartedAudioRef.current) {
         // Audio started earlier for this turn and is no longer attached to activeTurnId.
-        if (audioDoneRef.current && !isAiPlayingRef.current && !isAiGeneratingRef.current) {
+        if (
+          !interruptedRef.current &&
+          audioDoneRef.current &&
+          !isAiPlayingRef.current &&
+          !isAiGeneratingRef.current
+        ) {
           if (revealedRef.current < wordCount) {
             if (now - lastStepAtRef.current >= CATCHUP_STEP_MIN_MS) {
               commitCount(revealedRef.current + 1);

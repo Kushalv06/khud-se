@@ -1,9 +1,11 @@
 {
   "manifest_version": 3,
   "name": "KhudSe - Your Inner Voice",
-  "version": "1.0.0",
+  "version": "1.4.1",
   "description": "Pauses impulse checkouts on any website and starts a live call in your own inner voice.",
-  "permissions": ["storage", "tabs"],
+  "incognito": "split",
+  "permissions": ["storage", "tabs", "scripting"],
+  "host_permissions": ["<all_urls>"],
   "icons": {
     "16": "icons/icon16.png",
     "48": "icons/icon48.png",
@@ -23,6 +25,15 @@
   },
   "content_scripts": [
     {
+      "matches": [
+        "https://khud-se.vercel.app/*",
+        "http://localhost:5173/*",
+        "http://127.0.0.1:5173/*"
+      ],
+      "js": ["sync-token.js"],
+      "run_at": "document_idle"
+    },
+    {
       "matches": ["<all_urls>"],
       "exclude_matches": [
         "https://khud-se.vercel.app/*",
@@ -30,8 +41,13 @@
         "http://127.0.0.1:5173/*"
       ],
       "js": ["extractor.js", "content.js"],
-      "run_at": "document_idle"
+      "run_at": "document_end"
+    }
+  ],
+  "web_accessible_resources": [
+    {
+      "resources": ["call/*", "pcm-processor.js", "icons/*"],
+      "matches": ["<all_urls>"]
     }
   ]
 }
-

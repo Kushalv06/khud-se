@@ -454,7 +454,7 @@ export function VoiceOrbCanvas({
           ? 1.07
           : 1;
 
-      // Both eyes ALWAYS keep identical shape & size — clean geometric morphing:
+      // Both eyes ALWAYS keep identical shape & size - clean geometric morphing:
       // - Default/CALM: classic vertically elongated rounded bar
       // - SKEPTICAL (blue): flat horizontal crisp bar (sharp corners, focused squint)
       // - URGENT (crimson): compact sharp-edged alert block

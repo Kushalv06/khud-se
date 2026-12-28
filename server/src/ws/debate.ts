@@ -30,6 +30,7 @@ import {
   extractToken,
   normalizeTranscriptText,
   rawDataToBuffer,
+  stripEmDashes,
   verifyToken,
 } from "./shared";
 
@@ -149,7 +150,7 @@ async function generateMemorySummaryWithModel(
     }
 
     console.log(`[Memory Summary] generated via ${cfg.model}`);
-    return content.slice(0, 450);
+    return stripEmDashes(content).replace(/\s+/g, " ").trim().slice(0, 450);
   } catch (err) {
     console.error(`[Memory Summary] ${cfg.model} error:`, err);
     return fallbackSummary;
@@ -520,7 +521,7 @@ type TtsOutboundMessage =
   | { type: "flush" };
 
 function stripForSpeech(text: string): string {
-  return text
+  return stripEmDashes(text)
     .replace(ANY_MOOD_TAG_REGEX, "")
     .replace(ANY_BRACKET_TAG_REGEX, "")
     .replace(/\p{Extended_Pictographic}/gu, "")
@@ -619,6 +620,8 @@ interface PromptContext {
   strictnessLevel: number;
   turnNumber: number;
   goalName: string | null;
+  goalTarget: number;
+  goalSaved: number;
   goalRemaining: number;
   latestPrism: PrismEvaluation | null;
   threshold: number;
@@ -648,16 +651,21 @@ function buildSystemPrompt(ctx: PromptContext): string {
   ];
 
   if (ctx.goalName) {
-    const remaining = Math.max(0, Math.round(ctx.goalRemaining));
+    const target = Math.max(0, Math.round(ctx.goalTarget));
+    const saved = Math.max(0, Math.round(ctx.goalSaved));
+    const needed = Math.max(0, Math.round(ctx.goalRemaining));
+    const savedLabel = saved.toLocaleString("en-IN");
+    const targetLabel = target.toLocaleString("en-IN");
+    const neededLabel = needed.toLocaleString("en-IN");
     const impactText =
-      remaining > 0 && ctx.price > 0
+      needed > 0 && ctx.price > 0
         ? (() => {
-            const pct = Math.min(100, Math.round((ctx.price / remaining) * 100));
-            return `, ~${pct >= 1 ? `${pct}%` : "<1%"} of what's left`;
+            const pct = Math.min(100, Math.round((ctx.price / needed) * 100));
+            return `, and this item is about ${pct >= 1 ? `${pct}%` : "under 1%"} of the amount yet to be saved`;
           })()
         : "";
     parts.push(
-      `Saving for: "${ctx.goalName}" (₹${remaining} left${impactText}). Mention it casually only when it actually adds punch.`
+      `Goal: "${ctx.goalName}". Total target: ₹${targetLabel}. Saved so far: ₹${savedLabel}. Yet to be saved: ₹${neededLabel}${impactText}. Mention it casually only when it fits naturally.`
     );
   }
 
@@ -702,9 +710,9 @@ function buildSystemPrompt(ctx: PromptContext): string {
       .map((m) => {
         const verdictLabel =
           m.verdict === "unlocked"
-            ? "unlocked — may have bought it"
+            ? "unlocked, may have bought it"
             : m.verdict === "vaulted"
-              ? "vaulted — skipped & saved"
+              ? "vaulted, skipped and saved"
               : m.verdict;
         return `"${m.item}" (₹${m.price}, ${verdictLabel}, ${
           m.daysAgo === 0 ? "today" : `${m.daysAgo}d ago`
@@ -712,31 +720,31 @@ function buildSystemPrompt(ctx: PromptContext): string {
       })
       .join(" | ");
     parts.push(
-      `Past calls (completely optional — bring up only if it truly fits the moment, never force it, never repeat one already mentioned in this call, and never invent details. When relevant, you're free to call out their exact past excuse from the summary or casually check if they bought that last unlocked item): ${memoryLines}`
+      `Past calls (completely optional, bring up only if it truly fits the moment, never force it, never repeat one already mentioned in this call, and never invent details. When relevant, you're free to call out their exact past excuse from the summary or casually check if they bought that last unlocked item): ${memoryLines}`
     );
   }
 
   parts.push(
     ctx.recalledMemories.length > 0
-      ? "Keep it tight: 1 or 2 short spoken sentences (under 32 words), plain speech only — no lists, markdown, or emojis."
-      : "Keep it tight: ONE short spoken sentence (under 20 words), plain speech only — no lists, markdown, or emojis.",
-    "Change your wording every turn and ask at most one quick question.",
+      ? "Keep it tight: 1 or 2 short spoken sentences (under 32 words), plain speech only, no lists, markdown, emojis, em dashes, or en dashes."
+      : "Keep it tight: ONE short spoken sentence (under 20 words), plain speech only, no lists, markdown, emojis, em dashes, or en dashes.",
+    "Change your wording every turn and ask at most one quick question. Never use em dashes or en dashes; use commas or periods instead.",
     "Put exactly ONE tag at the very start: [CALM], [SKEPTICAL], or [URGENT]. Never put tags anywhere else.",
     ctx.lang === "en-IN" || ctx.replyStyle === "english"
       ? `Reply strictly in casual everyday Indian English (${ctx.lang}). Zero Hindi, Kannada, or regional script.${
           ctx.langJustSwitched
-            ? " The user just switched back to English — switch immediately right now."
+            ? " The user just switched back to English, so switch immediately right now."
             : ""
         }`
       : ctx.replyStyle === "mixed"
         ? `Reply in a natural everyday mix of ${langLabel} (${ctx.lang}, native script) and casual English words, like friends texting or talking over chai.${
             ctx.langJustSwitched
-              ? ` The user just switched to ${langLabel} + English mix — match them right now.`
+              ? ` The user just switched to ${langLabel} + English mix, so match them right now.`
               : ""
           }`
-        : `Reply in everyday spoken ${langLabel} (${ctx.lang}), native script, like talking casually to a friend over chai — occasional common English words are fine, never formal textbook/literary wording.${
+        : `Reply in everyday spoken ${langLabel} (${ctx.lang}), native script, like talking casually to a friend over chai; occasional common English words are fine, never formal textbook or literary wording.${
             ctx.langJustSwitched
-              ? ` The user just switched to ${langLabel} — switch immediately now.`
+              ? ` The user just switched to ${langLabel}, so switch immediately now.`
               : ""
           }`
   );
@@ -966,6 +974,8 @@ async function handleConnection(
   let sessionId: Types.ObjectId | null = null;
   let activeGoalId: Types.ObjectId | null = null;
   let activeGoalName: string | null = null;
+  let activeGoalTarget = 0;
+  let activeGoalSaved = 0;
   let activeGoalRemaining = 0;
   let latestPrism: PrismEvaluation | null = null;
   let lastPrismTurnNumber = 0;
@@ -1186,7 +1196,8 @@ async function handleConnection(
         await Goal.findByIdAndUpdate(activeGoalId, {
           $inc: { savedAmount: price },
         });
-        activeGoalRemaining = Math.max(0, activeGoalRemaining - price);
+        activeGoalSaved += price;
+        activeGoalRemaining = Math.max(0, activeGoalTarget - activeGoalSaved);
       } catch (err) {
         console.error("Failed to credit goal savedAmount:", err);
       }
@@ -1595,6 +1606,8 @@ async function handleConnection(
           strictnessLevel,
           turnNumber: isOpeningTurn ? 0 : userTurnCount,
           goalName: activeGoalName,
+          goalTarget: activeGoalTarget,
+          goalSaved: activeGoalSaved,
           goalRemaining: activeGoalRemaining,
           latestPrism,
           threshold: unlockThreshold,
@@ -1620,7 +1633,11 @@ async function handleConnection(
         return;
       }
 
-      const textChunk = rawChunk.replace(ANY_MOOD_TAG_REGEX, "");
+      const withoutTags = rawChunk.replace(ANY_MOOD_TAG_REGEX, "");
+      let textChunk = stripEmDashes(withoutTags);
+      if (fullReply.endsWith(" ") && /^\s*\u2014/.test(withoutTags)) {
+        textChunk = textChunk.replace(/^,\s*/, " ");
+      }
       if (textChunk.length === 0) {
         return;
       }
@@ -2307,9 +2324,11 @@ async function handleConnection(
           if (activeGoal) {
             activeGoalId = activeGoal._id;
             activeGoalName = activeGoal.name;
+            activeGoalTarget = Math.max(0, Math.round(activeGoal.targetAmount));
+            activeGoalSaved = Math.max(0, Math.round(activeGoal.savedAmount));
             activeGoalRemaining = Math.max(
               0,
-              activeGoal.targetAmount - activeGoal.savedAmount
+              activeGoalTarget - activeGoalSaved
             );
           }
 

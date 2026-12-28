@@ -315,7 +315,7 @@ receiptsRouter.post(
       const rawSummary =
         typeof fields.summary === "string" && fields.summary.trim().length > 0
           ? fields.summary.trim().slice(0, 500)
-          : `${merchant} — ₹${amount}`;
+          : `${merchant} - ₹${amount}`;
 
       const doc = await SpendLog.create({
         userId,
