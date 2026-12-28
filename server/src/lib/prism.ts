@@ -99,6 +99,98 @@ function readNoul(answers: Record<string, unknown>, field: string): number | nul
   return null;
 }
 
+export interface PrismScoreInput {
+  realWorldNeed: number | null;
+  clearReasoning: number | null;
+  consciousChoice: number | null;
+  goalAndBudgetFit: number | null;
+  genuineNeedProbability: number;
+  hasGoal: boolean;
+  goalCompleted: boolean;
+  languageCode?: string;
+}
+
+export interface PrismScoreResult {
+  baseScore: number;
+  needLift: number;
+  convictionScore: number;
+  breakdown: AwarenessBreakdown;
+}
+
+/**
+ * Pure scoring helper matching evaluateWithPrism's exact weight re-normalization
+ * and genuine-need lift math. Extracted for deterministic unit testing.
+ */
+export function computePrismScore(input: PrismScoreInput): PrismScoreResult {
+  // Non-English calibration: Sarvam Prism probabilities tend to be slightly
+  // more conservative on Indian languages than English.
+  const isIndic = Boolean(input.languageCode) && input.languageCode !== "en-IN";
+  const langScale = isIndic ? 1.12 : 1;
+  const scalePct = (v: number): number =>
+    Math.min(100, Math.round(v * 100 * langScale));
+
+  const hasActiveUnfinishedGoal = input.hasGoal && !input.goalCompleted;
+
+  // Re-normalize dynamically across valid fields only, and omit
+  // goalAndBudgetFit when there is no active unfinished goal.
+  const weightedEntries: Array<{ value: number; weight: number }> = [];
+  if (input.realWorldNeed !== null) {
+    weightedEntries.push({ value: scalePct(input.realWorldNeed), weight: 0.35 });
+  }
+  if (input.clearReasoning !== null) {
+    weightedEntries.push({ value: scalePct(input.clearReasoning), weight: 0.3 });
+  }
+  if (input.consciousChoice !== null) {
+    weightedEntries.push({ value: scalePct(input.consciousChoice), weight: 0.2 });
+  }
+  if (hasActiveUnfinishedGoal && input.goalAndBudgetFit !== null) {
+    weightedEntries.push({ value: scalePct(input.goalAndBudgetFit), weight: 0.15 });
+  }
+
+  const totalWeight = weightedEntries.reduce((sum, e) => sum + e.weight, 0);
+  const baseScore =
+    totalWeight > 0
+      ? Math.round(
+          weightedEntries.reduce((sum, e) => sum + e.value * e.weight, 0) /
+            totalWeight
+        )
+      : 0;
+
+  const needPct = input.realWorldNeed !== null ? scalePct(input.realWorldNeed) : baseScore;
+  const reasonPct =
+    input.clearReasoning !== null ? scalePct(input.clearReasoning) : baseScore;
+  const clarityPct =
+    input.consciousChoice !== null ? scalePct(input.consciousChoice) : baseScore;
+  const fitPct =
+    input.goalAndBudgetFit !== null ? scalePct(input.goalAndBudgetFit) : baseScore;
+
+  // Smooth genuine-need lift for main convictionScore only; keep 4 circles honest.
+  const needRaw = input.realWorldNeed ?? 0;
+  const reasonRaw = input.clearReasoning ?? 0;
+  const needSignal = Math.max(
+    clamp01(needRaw * langScale),
+    clamp01(input.genuineNeedProbability * langScale)
+  );
+  const reasonScaled = clamp01(reasonRaw * langScale);
+  let needLift = 0;
+  if (needSignal >= 0.55 && reasonScaled >= 0.35) {
+    needLift = Math.round(needSignal * 72 + reasonScaled * 24);
+  }
+
+  const convictionScore = Math.min(100, Math.max(baseScore, needLift));
+  return {
+    baseScore,
+    needLift,
+    convictionScore,
+    breakdown: {
+      realWorldNeed: needPct,
+      clearReasoning: reasonPct,
+      consciousChoice: clarityPct,
+      goalAndBudgetFit: fitPct,
+    },
+  };
+}
+
 /**
  * Evaluates mindful purchase awareness using Sarvam Prism (/v2/systemone).
  * Uses 5 context-aware yes/no (noul) checks + 1 category choice in ONE call:
@@ -243,73 +335,17 @@ export async function evaluateWithPrism(
       console.warn("[Prism] missing/invalid choice field: excuseType");
     }
 
-    // Non-English calibration: Sarvam Prism probabilities tend to be slightly
-    // more conservative on Indian languages than English.
-    const isIndic =
-      Boolean(state.languageCode) && state.languageCode !== "en-IN";
-    const langScale = isIndic ? 1.12 : 1;
-    const scalePct = (v: number): number =>
-      Math.min(100, Math.round(v * 100 * langScale));
-
-    const hasActiveUnfinishedGoal = state.hasGoal && !state.goalCompleted;
-
-    // Re-normalize dynamically across valid fields only, and omit
-    // goalAndBudgetFit when there is no active unfinished goal.
-    const weightedEntries: Array<{ value: number; weight: number }> = [];
-    if (realWorldNeed !== null) {
-      weightedEntries.push({ value: scalePct(realWorldNeed), weight: 0.35 });
-    }
-    if (clearReasoning !== null) {
-      weightedEntries.push({ value: scalePct(clearReasoning), weight: 0.3 });
-    }
-    if (consciousChoice !== null) {
-      weightedEntries.push({ value: scalePct(consciousChoice), weight: 0.2 });
-    }
-    if (hasActiveUnfinishedGoal && goalAndBudgetFit !== null) {
-      weightedEntries.push({ value: scalePct(goalAndBudgetFit), weight: 0.15 });
-    }
-
-    const totalWeight = weightedEntries.reduce((sum, e) => sum + e.weight, 0);
-    const baseScore =
-      totalWeight > 0
-        ? Math.round(
-            weightedEntries.reduce((sum, e) => sum + e.value * e.weight, 0) /
-              totalWeight
-          )
-        : 0;
-
-    const needPct = realWorldNeed !== null ? scalePct(realWorldNeed) : baseScore;
-    const reasonPct =
-      clearReasoning !== null ? scalePct(clearReasoning) : baseScore;
-    let clarityPct =
-      consciousChoice !== null ? scalePct(consciousChoice) : baseScore;
-    let fitPct =
-      hasActiveUnfinishedGoal && goalAndBudgetFit !== null
-        ? scalePct(goalAndBudgetFit)
-        : Math.round((needPct + clarityPct) / 2);
-
-    // Smooth genuine-need lift (also fills blobs so real needs look responsive).
-    const needRaw = realWorldNeed ?? 0;
-    const reasonRaw = clearReasoning ?? 0;
-    const needSignal = Math.max(
-      clamp01(needRaw * langScale),
-      clamp01(genuineNeedProbability * langScale)
-    );
-    const reasonScaled = clamp01(reasonRaw * langScale);
-    let needLift = 0;
-    if (needSignal >= 0.55 && reasonScaled >= 0.35) {
-      needLift = Math.round(needSignal * 72 + reasonScaled * 24);
-      clarityPct = Math.max(clarityPct, Math.round(needSignal * 80));
-      fitPct = Math.max(fitPct, Math.round(needSignal * 85));
-    }
-
-    const convictionScore = Math.min(100, Math.max(baseScore, needLift));
-    const breakdown: AwarenessBreakdown = {
-      realWorldNeed: needPct,
-      clearReasoning: reasonPct,
-      consciousChoice: clarityPct,
-      goalAndBudgetFit: fitPct,
-    };
+    const { baseScore, needLift, convictionScore, breakdown } =
+      computePrismScore({
+        realWorldNeed,
+        clearReasoning,
+        consciousChoice,
+        goalAndBudgetFit,
+        genuineNeedProbability,
+        hasGoal: state.hasGoal,
+        goalCompleted: state.goalCompleted,
+        languageCode: state.languageCode,
+      });
     const isImpulseProbability = Number(
       (1 - (consciousChoice ?? 0.5)).toFixed(3)
     );

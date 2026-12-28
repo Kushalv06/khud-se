@@ -7,6 +7,7 @@ import { authRouter } from "./routes/auth";
 import { voiceRouter } from "./routes/voice";
 import { goalsRouter, sessionsRouter } from "./routes/goals";
 import { receiptsRouter } from "./routes/receipts";
+import { metricsRouter } from "./routes/metrics";
 import { createLiveSttWebSocketServer } from "./ws/liveStt";
 import { createDebateWebSocketServer } from "./ws/debate";
 
@@ -44,6 +45,7 @@ app.use("/api/voice", voiceRouter);
 app.use("/api/goals", goalsRouter);
 app.use("/api/sessions", sessionsRouter);
 app.use("/api/receipts", receiptsRouter);
+app.use("/api/metrics", metricsRouter);
 
 app.use((_req: Request, res: Response) => {
   res.status(404).json({ error: "Route not found" });

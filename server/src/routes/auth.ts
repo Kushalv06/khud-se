@@ -7,6 +7,7 @@ import { User, toPublicUser } from "../models/User";
 import { Goal } from "../models/Goal";
 import { getJwtSecret, requireAuth } from "../middleware/auth";
 import { consumeQuota, createRateLimiter } from "../middleware/rateLimit";
+import { isValidBulbulSpeaker } from "../lib/bulbulVoices";
 
 export const authRouter = Router();
 
@@ -61,9 +62,16 @@ const preferencesSchema = z
   .object({
     strictnessLevel: z.number().int().min(1).max(5).optional(),
     defaultLang: z.enum(SUPPORTED_PREFERENCE_LANGS).optional(),
+    defaultSpeaker: z
+      .string()
+      .nullable()
+      .refine((val) => val === null || isValidBulbulSpeaker(val), {
+        message: "Unsupported Bulbul speaker ID",
+      })
+      .optional(),
   })
   .refine((data) => Object.keys(data).length > 0, {
-    message: "Provide strictnessLevel or defaultLang",
+    message: "Provide strictnessLevel, defaultLang, or defaultSpeaker",
   });
 
 const loginSchema = z.object({
@@ -249,12 +257,19 @@ authRouter.patch(
     }
 
     try {
-      const update: { strictnessLevel?: number; defaultLang?: string } = {};
+      const update: {
+        strictnessLevel?: number;
+        defaultLang?: string;
+        defaultSpeaker?: string | null;
+      } = {};
       if (parsed.data.strictnessLevel !== undefined) {
         update.strictnessLevel = parsed.data.strictnessLevel;
       }
       if (parsed.data.defaultLang !== undefined) {
         update.defaultLang = parsed.data.defaultLang;
+      }
+      if (parsed.data.defaultSpeaker !== undefined) {
+        update.defaultSpeaker = parsed.data.defaultSpeaker;
       }
 
       const user = await User.findByIdAndUpdate(

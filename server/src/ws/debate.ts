@@ -24,6 +24,8 @@ import {
   type DebateVerdict,
   type SessionTurn,
 } from "../models/DebateSession";
+import { TurnMetric } from "../models/TurnMetric";
+import { isValidBulbulSpeaker } from "../lib/bulbulVoices";
 import {
   MAX_AUDIO_CHUNK_BYTES,
   buildSttWsUrl,
@@ -364,6 +366,7 @@ const startCallSchema = z.object({
   price: z.number().finite().min(0).max(10_000_000),
   languageCode: z.string().trim().min(2).max(10).optional(),
   voiceMode: z.enum(["clone", "bulbul"]),
+  bulbulSpeaker: z.string().nullable().optional(),
 });
 
 const playbackStateSchema = z.object({
@@ -548,7 +551,8 @@ function buildTtsConfig(
   voiceMode: "clone" | "bulbul",
   voiceId: string | null,
   lang: SupportedTtsLang,
-  mood: AiMood
+  mood: AiMood,
+  selectedBulbulSpeaker: string | null = null
 ): TtsOutboundMessage {
   const params = MOOD_TTS_PARAMS[mood];
   if (voiceMode === "clone" && voiceId) {
@@ -572,7 +576,7 @@ function buildTtsConfig(
     type: "config",
     data: {
       language_code: bulbulLang,
-      speaker: BULBUL_V4_SPEAKERS[bulbulLang],
+      speaker: selectedBulbulSpeaker ?? BULBUL_V4_SPEAKERS[bulbulLang],
       output_audio_codec: "linear16",
       speech_sample_rate: TTS_SAMPLE_RATE,
       enable_preprocessing: true,
@@ -873,13 +877,14 @@ async function handleConnection(
   let user: {
     name: string;
     voiceId: string | null;
+    defaultSpeaker?: string | null;
     defaultLang: string;
     strictnessLevel?: number;
     isGuest?: boolean;
   } | null;
   try {
     user = await User.findById(userId)
-      .select("name voiceId defaultLang strictnessLevel isGuest")
+      .select("name voiceId defaultSpeaker defaultLang strictnessLevel isGuest")
       .lean();
   } catch {
     clientWs.close(1011, "Database error");
@@ -941,6 +946,7 @@ async function handleConnection(
   let item = "";
   let price = 0;
   let voiceMode: "clone" | "bulbul" = "bulbul";
+  let selectedBulbulSpeaker: string | null = null;
   let currentLang: SupportedTtsLang =
     normalizeLanguageCode(currentUser.defaultLang) ?? "en-IN";
   let currentReplyStyle: ReplyStyle =
@@ -968,6 +974,64 @@ async function handleConnection(
   let waitingForTtsFinal = false;
   let clientAudioPlaying = false;
   let currentTurnText = "";
+
+  // Lightweight read-only telemetry timestamps (never awaited in hot path)
+  let lastSpeechEndAt: number | null = null;
+  let pendingTurnSpeechEndAt: number | null = null;
+  let lastTurnSttMs: number | null = null;
+  let lastTurnPrismMs: number | null = null;
+  let lastBargeInCutMs: number | null = null;
+  let turnMetricId: Types.ObjectId | null = null;
+  let turnMetricRecorded = false;
+  let turnMetricTurnNumber = 0;
+  let turnSpeechEndAt: number | null = null;
+  let turnFetchStartAt: number | null = null;
+  let turnFirstTokenAt: number | null = null;
+  let turnFirstTtsTextAt: number | null = null;
+  let turnFirstAudioAt: number | null = null;
+  let turnMemoryRecalled = false;
+  const metricIdByUserTurn = new Map<number, Types.ObjectId>();
+
+  function recordTurnMetric(succeeded: boolean): void {
+    if (turnMetricRecorded || !sessionId || !turnMetricId) {
+      return;
+    }
+    turnMetricRecorded = true;
+    const isOpener = turnMetricTurnNumber === 0;
+    const sttMs = isOpener ? null : lastTurnSttMs;
+    const prismMs = isOpener ? null : lastTurnPrismMs;
+    const llmTtftMs =
+      turnFetchStartAt !== null && turnFirstTokenAt !== null
+        ? Math.max(0, turnFirstTokenAt - turnFetchStartAt)
+        : null;
+    const ttsTtfbMs =
+      turnFirstTtsTextAt !== null && turnFirstAudioAt !== null
+        ? Math.max(0, turnFirstAudioAt - turnFirstTtsTextAt)
+        : null;
+    const totalTtfaMs =
+      !isOpener && turnSpeechEndAt !== null && turnFirstAudioAt !== null
+        ? Math.max(0, turnFirstAudioAt - turnSpeechEndAt)
+        : null;
+    const bargeInCutMs = lastBargeInCutMs;
+    lastBargeInCutMs = null;
+
+    void TurnMetric.create({
+      _id: turnMetricId,
+      sessionId,
+      userId: new Types.ObjectId(ownerUserId),
+      turnNumber: turnMetricTurnNumber,
+      voiceMode,
+      languageCode: currentLang,
+      sttMs,
+      prismMs,
+      llmTtftMs,
+      ttsTtfbMs,
+      totalTtfaMs,
+      bargeInCutMs,
+      memoryRecalled: turnMemoryRecalled,
+      succeeded,
+    }).catch(() => {});
+  }
 
   let sessionId: Types.ObjectId | null = null;
   let activeGoalId: Types.ObjectId | null = null;
@@ -1157,6 +1221,15 @@ async function handleConnection(
     lastMemoryTurnNumber = turnNumber;
     if (matches.length > 0) {
       recalledMemories = matches;
+      if (turnNumber === turnMetricTurnNumber) {
+        turnMemoryRecalled = true;
+      }
+      const existingMetricId = metricIdByUserTurn.get(turnNumber);
+      if (existingMetricId && turnMetricRecorded && turnNumber === turnMetricTurnNumber) {
+        void TurnMetric.findByIdAndUpdate(existingMetricId, {
+          $set: { memoryRecalled: true },
+        }).catch(() => {});
+      }
       sendJsonToBrowser(clientWs, {
         type: "memory_recall",
         matches,
@@ -1224,6 +1297,7 @@ async function handleConnection(
       activeGoalName && activeGoalTarget > 0 && activeGoalSaved >= activeGoalTarget
     );
 
+    const prismStartAt = Date.now();
     const evaluation = await evaluateWithPrism({
       item,
       price,
@@ -1239,26 +1313,19 @@ async function handleConnection(
       previousScore: highWaterScore,
       languageCode: currentLang,
     });
+    lastTurnPrismMs = Math.max(0, Date.now() - prismStartAt);
 
     if (tornDown || turnNumber < lastPrismTurnNumber) {
       return;
     }
 
-    // Graceful fallback if Prism returns null transiently: keep the bar and all
-    // 4 circles alive with a tiny visual nudge (soft-capped at 42, never unlocks).
+    // Graceful fallback if Prism returns null transiently: keep the bar alive
+    // with a tiny visual nudge (soft-capped at 42, never unlocks) without
+    // artificially moving the 4 topic circles.
     if (!evaluation) {
       const fallbackScore =
         highWaterScore < 42 ? Math.min(42, highWaterScore + 4) : highWaterScore;
-      const grew = fallbackScore > highWaterScore;
       highWaterScore = fallbackScore;
-      if (grew) {
-        highWaterBreakdown = {
-          realWorldNeed: Math.min(42, highWaterBreakdown.realWorldNeed + 5),
-          clearReasoning: Math.min(42, highWaterBreakdown.clearReasoning + 5),
-          consciousChoice: Math.min(42, highWaterBreakdown.consciousChoice + 5),
-          goalAndBudgetFit: Math.min(42, highWaterBreakdown.goalAndBudgetFit + 5),
-        };
-      }
       lastPrismTurnNumber = turnNumber;
       sendJsonToBrowser(clientWs, {
         type: "prism_update",
@@ -1324,62 +1391,26 @@ async function handleConnection(
         ? TURN_1_MAX_DIMENSION
         : turnNumber === 2
           ? TURN_2_MAX_DIMENSION
-          : 96;
+          : 100;
 
-    const keys = [
-      "realWorldNeed",
-      "clearReasoning",
-      "consciousChoice",
-      "goalAndBudgetFit",
-    ] as const;
-
-    // Choose per-turn delta band based on Prism's raw evaluation quality
-    const isStrongTurn = rawScore >= unlockThreshold;
-    const isModerateTurn = rawScore >= 42 && rawScore < unlockThreshold;
-
-    const nextBreakdown = { ...highWaterBreakdown };
-    for (const key of keys) {
-      const currentVal = highWaterBreakdown[key];
-      const rawDim = evaluation.breakdown[key];
-
-      let candidate: number;
-      if (isStrongTurn) {
-        // Genuine need / clear reason: big visible fill (16..24 pts minimum)
-        const minStep = rawDim >= 60 ? 24 : 16;
-        candidate = Math.min(dimCap, Math.max(rawDim, currentVal + minStep));
-        // On Turn 3+ unlock, ensure circles clearly reflect high clarity
-        if (
-          turnNumber >= MIN_TURNS_FOR_UNLOCK &&
-          monotonicScore >= unlockThreshold
-        ) {
-          candidate = Math.min(96, Math.max(candidate, 74));
-        }
-      } else if (isModerateTurn) {
-        // Partial/decent reason: noticeable steady growth (9..14 pts), capped under 68
-        const minStep = rawDim >= 50 ? 14 : 9;
-        candidate = Math.min(
-          Math.min(dimCap, 68),
-          Math.max(rawDim, currentVal + minStep)
-        );
-      } else {
-        // Weak/vague excuse: small visible nudge, soft-capped at 46 so it never looks unlocked
-        const softCap = 46;
-        const nudge =
-          currentVal < 30
-            ? Math.max(6, Math.round(rawDim / 10))
-            : currentVal < softCap
-              ? 4
-              : 0;
-        candidate = Math.min(
-          softCap,
-          Math.max(Math.min(rawDim, softCap), currentVal + nudge)
-        );
-      }
-
-      nextBreakdown[key] = Math.max(currentVal, Math.round(candidate));
-    }
-
-    highWaterBreakdown = nextBreakdown;
+    highWaterBreakdown = {
+      realWorldNeed: Math.max(
+        highWaterBreakdown.realWorldNeed,
+        Math.min(dimCap, Math.round(evaluation.breakdown.realWorldNeed))
+      ),
+      clearReasoning: Math.max(
+        highWaterBreakdown.clearReasoning,
+        Math.min(dimCap, Math.round(evaluation.breakdown.clearReasoning))
+      ),
+      consciousChoice: Math.max(
+        highWaterBreakdown.consciousChoice,
+        Math.min(dimCap, Math.round(evaluation.breakdown.consciousChoice))
+      ),
+      goalAndBudgetFit: Math.max(
+        highWaterBreakdown.goalAndBudgetFit,
+        Math.min(dimCap, Math.round(evaluation.breakdown.goalAndBudgetFit))
+      ),
+    };
 
     const pacedEvaluation: PrismEvaluation = {
       ...evaluation,
@@ -1461,6 +1492,9 @@ async function handleConnection(
       return;
     }
     if (ttsWs && ttsWs.readyState === WebSocket.OPEN) {
+      if (payload.type === "text" && turnFirstTtsTextAt === null) {
+        turnFirstTtsTextAt = Date.now();
+      }
       ttsWs.send(JSON.stringify(payload));
     } else {
       pendingTtsQueue.push(payload);
@@ -1473,7 +1507,7 @@ async function handleConnection(
   function ensureTtsConfig(lang: SupportedTtsLang, mood: AiMood): void {
     const resolved = resolveVoiceLanguage(lang, voiceMode);
     currentMood = mood;
-    const key = `${resolved}:${mood}`;
+    const key = `${resolved}:${mood}:${selectedBulbulSpeaker ?? "auto"}`;
     if (!ttsWs || ttsWs.readyState === WebSocket.CONNECTING) {
       // socket.on("open") will send initial config using latest currentLang + currentMood.
       return;
@@ -1482,7 +1516,15 @@ async function handleConnection(
       return;
     }
     configuredTtsKey = key;
-    sendTtsPayload(buildTtsConfig(voiceMode, currentUser.voiceId, resolved, mood));
+    sendTtsPayload(
+      buildTtsConfig(
+        voiceMode,
+        currentUser.voiceId,
+        resolved,
+        mood,
+        selectedBulbulSpeaker
+      )
+    );
   }
 
   function closeSocketQuietly(socket: WebSocket | null, code = 1000, reason = "Done"): void {
@@ -1521,16 +1563,25 @@ async function handleConnection(
       }
 
       const initialLang = resolveVoiceLanguage(currentLang, voiceMode);
-      configuredTtsKey = `${initialLang}:${currentMood}`;
+      configuredTtsKey = `${initialLang}:${currentMood}:${selectedBulbulSpeaker ?? "auto"}`;
       socket.send(
         JSON.stringify(
-          buildTtsConfig(voiceMode, currentUser.voiceId, initialLang, currentMood)
+          buildTtsConfig(
+            voiceMode,
+            currentUser.voiceId,
+            initialLang,
+            currentMood,
+            selectedBulbulSpeaker
+          )
         )
       );
 
       while (pendingTtsQueue.length > 0) {
         const next = pendingTtsQueue.shift();
         if (next) {
+          if (next.type === "text" && turnFirstTtsTextAt === null) {
+            turnFirstTtsTextAt = Date.now();
+          }
           socket.send(JSON.stringify(next));
         }
       }
@@ -1558,6 +1609,10 @@ async function handleConnection(
         if (activeTurnId === null) {
           return;
         }
+        if (turnFirstAudioAt === null) {
+          turnFirstAudioAt = Date.now();
+          recordTurnMetric(true);
+        }
         sendJsonToBrowser(clientWs, {
           type: "ai_audio",
           turnId: activeTurnId,
@@ -1577,6 +1632,9 @@ async function handleConnection(
           maybeFinalizeActiveTurn();
         }
       } else if (msg.type === "error") {
+        if (activeTurnId !== null) {
+          recordTurnMetric(false);
+        }
         sendJsonToBrowser(clientWs, {
           type: "error",
           message: msg.data?.message ?? "Sarvam TTS streaming error",
@@ -1587,6 +1645,9 @@ async function handleConnection(
     socket.on("error", (err: Error) => {
       if (tornDown || socket !== ttsWs) {
         return;
+      }
+      if (activeTurnId !== null) {
+        recordTurnMetric(false);
       }
       sendJsonToBrowser(clientWs, {
         type: "error",
@@ -1619,6 +1680,7 @@ async function handleConnection(
   }
 
   function handleBargeIn(): void {
+    lastSpeechEndAt = null;
     if (!isAssistantActive() && activeTurnId === null) {
       return;
     }
@@ -1672,6 +1734,25 @@ async function handleConnection(
     waitingForTtsFinal = true;
     ttsReceivedTextForTurn = false;
     currentTurnText = "";
+
+    // Reset per-turn read-only telemetry state
+    turnMetricId = new Types.ObjectId();
+    turnMetricRecorded = false;
+    turnMetricTurnNumber = isOpeningTurn ? 0 : userTurnCount;
+    if (isOpeningTurn) {
+      lastSpeechEndAt = null;
+      pendingTurnSpeechEndAt = null;
+      turnSpeechEndAt = null;
+    } else {
+      turnSpeechEndAt = pendingTurnSpeechEndAt;
+      pendingTurnSpeechEndAt = null;
+      metricIdByUserTurn.set(turnMetricTurnNumber, turnMetricId);
+    }
+    turnFetchStartAt = null;
+    turnFirstTokenAt = null;
+    turnFirstTtsTextAt = null;
+    turnFirstAudioAt = null;
+    turnMemoryRecalled = false;
 
     const turnLang = currentLang;
     const turnReplyStyle: ReplyStyle = isOpeningTurn
@@ -1758,6 +1839,9 @@ async function handleConnection(
       fullReply += textChunk;
       currentTurnText = fullReply;
       sentenceBuffer += textChunk;
+      if (turnFirstTokenAt === null) {
+        turnFirstTokenAt = Date.now();
+      }
 
       sendJsonToBrowser(clientWs, {
         type: "ai_text_delta",
@@ -1807,6 +1891,7 @@ async function handleConnection(
       const chatTemp = isIndicTurn ? 0.8 : 0.88;
       const freqPenalty = isIndicTurn ? 0.25 : 0.35;
       const presPenalty = isIndicTurn ? 0.25 : 0.3;
+      turnFetchStartAt = Date.now();
       const response = await fetch(chatCfg.url, {
         method: "POST",
         headers: {
@@ -1956,6 +2041,7 @@ async function handleConnection(
         return;
       }
       waitingForTtsFinal = false;
+      recordTurnMetric(false);
       const message =
         err instanceof Error ? err.message : "LLM streaming error";
       sendJsonToBrowser(clientWs, { type: "error", message });
@@ -2048,19 +2134,24 @@ async function handleConnection(
 
       const evt = parsed.data;
       switch (evt.event) {
-        case "vad.speech_start":
+        case "vad.speech_start": {
           if (!sessionInitDone) {
             break;
           }
+          lastSpeechEndAt = null;
           if (isAssistantActive() || activeTurnId !== null) {
+            const bargeInStartAt = Date.now();
             handleBargeIn();
+            lastBargeInCutMs = Math.max(0, Date.now() - bargeInStartAt);
           }
           sendJsonToBrowser(clientWs, { type: "vad", state: "start" });
           break;
+        }
         case "vad.speech_end":
           if (!sessionInitDone) {
             break;
           }
+          lastSpeechEndAt = Date.now();
           sendJsonToBrowser(clientWs, { type: "vad", state: "end" });
           break;
         case "transcript.partial": {
@@ -2068,7 +2159,10 @@ async function handleConnection(
             break;
           }
           const partialText = normalizeTranscriptText(evt.text);
-          if (partialText.length > 0 && (isAssistantActive() || activeTurnId !== null)) {
+          if (
+            partialText.length > 0 &&
+            (isAssistantActive() || activeTurnId !== null)
+          ) {
             handleBargeIn();
           }
           sendJsonToBrowser(clientWs, {
@@ -2082,10 +2176,16 @@ async function handleConnection(
           if (!sessionInitDone) {
             break;
           }
+          const speechEndAt = lastSpeechEndAt;
+          lastSpeechEndAt = null;
           const cleaned = normalizeTranscriptText(evt.text);
-          if (cleaned.length === 0) {
+          if (cleaned.length === 0 || !/[\p{L}\p{N}]/u.test(cleaned)) {
             break;
           }
+          pendingTurnSpeechEndAt = speechEndAt;
+          lastTurnSttMs =
+            speechEndAt !== null ? Math.max(0, Date.now() - speechEndAt) : null;
+          lastTurnPrismMs = null;
 
           const detectedRaw = normalizeLanguageCode(evt.language);
           const confidence = evt.language_confidence;
@@ -2317,6 +2417,14 @@ async function handleConnection(
         startParsed.data.voiceMode === "clone" && currentUser.voiceId
           ? "clone"
           : "bulbul";
+      selectedBulbulSpeaker =
+        startParsed.data.bulbulSpeaker &&
+        isValidBulbulSpeaker(startParsed.data.bulbulSpeaker)
+          ? startParsed.data.bulbulSpeaker
+          : currentUser.defaultSpeaker &&
+              isValidBulbulSpeaker(currentUser.defaultSpeaker)
+            ? currentUser.defaultSpeaker
+            : null;
       currentLang =
         normalizeLanguageCode(
           startParsed.data.languageCode ?? currentUser.defaultLang
