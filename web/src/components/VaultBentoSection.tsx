@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type ChangeEvent, type DragEvent, type For
 import {
   ApiError,
   createGoal,
+  deleteGoal,
   deleteReceipt,
   dictateGoal,
   fetchReceipts,
@@ -73,6 +74,10 @@ export function VaultBentoSection({
   const [goalName, setGoalName] = useState("");
   const [goalTarget, setGoalTarget] = useState("");
   const [savingGoal, setSavingGoal] = useState(false);
+  const [confirmDeleteGoalId, setConfirmDeleteGoalId] = useState<string | null>(
+    null
+  );
+  const [deletingGoalId, setDeletingGoalId] = useState<string | null>(null);
   const [goalError, setGoalError] = useState<string | null>(null);
   const [isDictating, setIsDictating] = useState(false);
   const [dictateLoading, setDictateLoading] = useState(false);
@@ -275,11 +280,27 @@ export function VaultBentoSection({
 
   async function handleActivateGoal(id: string) {
     if (!token) return;
+    setConfirmDeleteGoalId(null);
     try {
       await updateGoal(token, id, { isActive: true });
       await onGoalsUpdated();
     } catch (err) {
       setGoalError(getErrorMessage(err));
+    }
+  }
+
+  async function handleDeleteGoal(id: string) {
+    if (!token || deletingGoalId) return;
+    setDeletingGoalId(id);
+    setGoalError(null);
+    try {
+      await deleteGoal(token, id);
+      setConfirmDeleteGoalId(null);
+      await onGoalsUpdated();
+    } catch (err) {
+      setGoalError(getErrorMessage(err));
+    } finally {
+      setDeletingGoalId(null);
     }
   }
 
@@ -360,9 +381,48 @@ export function VaultBentoSection({
                 <p className="text-xs font-medium text-[#78716C]">
                   {t.vault.activeGoalLabel}
                 </p>
-                <h3 className="text-2xl font-semibold tracking-tight text-[#141517]">
-                  {activeGoal ? activeGoal.name : t.vault.noGoal}
-                </h3>
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <h3 className="text-2xl font-semibold tracking-tight text-[#141517]">
+                    {activeGoal ? activeGoal.name : t.vault.noGoal}
+                  </h3>
+                  {activeGoal && activeGoal.savedAmount >= activeGoal.targetAmount && (
+                    <span className="inline-flex items-center gap-1 rounded-full border border-[#1B4D3E]/25 bg-[#E8F3EE] px-2.5 py-0.5 text-[11px] font-semibold text-[#1B4D3E]">
+                      <CheckCircleIcon className="h-3 w-3" />
+                      <span>Goal Reached</span>
+                    </span>
+                  )}
+                  {activeGoal && token && (
+                    confirmDeleteGoalId === activeGoal.id ? (
+                      <span className="inline-flex items-center gap-1.5 rounded-full border border-rose-200 bg-rose-50 px-2.5 py-0.5 text-[11px] font-medium text-rose-800">
+                        <span>Delete?</span>
+                        <button
+                          type="button"
+                          disabled={deletingGoalId === activeGoal.id}
+                          onClick={() => void handleDeleteGoal(activeGoal.id)}
+                          className="font-semibold text-rose-700 underline underline-offset-2 hover:text-rose-900 disabled:opacity-50"
+                        >
+                          {deletingGoalId === activeGoal.id ? "..." : "Confirm"}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteGoalId(null)}
+                          className="text-[#57534E] hover:text-[#141517]"
+                        >
+                          Cancel
+                        </button>
+                      </span>
+                    ) : (
+                      <button
+                        type="button"
+                        aria-label="Delete active goal"
+                        onClick={() => setConfirmDeleteGoalId(activeGoal.id)}
+                        className="rounded-full p-1 text-[#A39E93] transition-colors hover:bg-rose-50 hover:text-[#E11D48]"
+                      >
+                        <TrashIcon className="h-3.5 w-3.5" />
+                      </button>
+                    )
+                  )}
+                </div>
                 {activeGoal ? (
                   <p className="text-sm text-[#57534E]">
                     <span className="font-mono font-semibold tabular-nums text-[#141517]">
@@ -475,21 +535,59 @@ export function VaultBentoSection({
 
             {goals.length > 1 && (
               <div className="mt-4 flex flex-wrap gap-2">
-                {goals.map((g) => (
-                  <button
-                    key={g.id}
-                    type="button"
-                    onClick={() => void handleActivateGoal(g.id)}
-                    className={`rounded-full px-3 py-1 text-xs transition-colors ${
-                      g.isActive
-                        ? "bg-[#E8F3EE] font-medium text-[#1B4D3E]"
-                        : "bg-[#F2F0EA] text-[#57534E] hover:text-[#141517]"
-                    }`}
-                  >
-                    {g.name} · ₹{g.savedAmount.toLocaleString("en-IN")}/₹
-                    {g.targetAmount.toLocaleString("en-IN")}
-                  </button>
-                ))}
+                {goals.map((g) => {
+                  const isConfirming = confirmDeleteGoalId === g.id;
+                  const reached = g.savedAmount >= g.targetAmount;
+                  return (
+                    <div
+                      key={g.id}
+                      className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs transition-colors ${
+                        g.isActive
+                          ? "bg-[#E8F3EE] font-medium text-[#1B4D3E]"
+                          : "bg-[#F2F0EA] text-[#57534E]"
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => void handleActivateGoal(g.id)}
+                        className={g.isActive ? "" : "hover:text-[#141517]"}
+                      >
+                        {g.name} · ₹{g.savedAmount.toLocaleString("en-IN")}/₹
+                        {g.targetAmount.toLocaleString("en-IN")}
+                        {reached ? " · Reached" : ""}
+                      </button>
+                      {isConfirming ? (
+                        <span className="ml-1 inline-flex items-center gap-1 border-l border-rose-200 pl-1.5 text-[11px]">
+                          <span className="text-rose-800">Delete?</span>
+                          <button
+                            type="button"
+                            disabled={deletingGoalId === g.id}
+                            onClick={() => void handleDeleteGoal(g.id)}
+                            className="font-semibold text-rose-700 underline underline-offset-2 hover:text-rose-900 disabled:opacity-50"
+                          >
+                            {deletingGoalId === g.id ? "..." : "Confirm"}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteGoalId(null)}
+                            className="text-[#57534E] hover:text-[#141517]"
+                          >
+                            Cancel
+                          </button>
+                        </span>
+                      ) : (
+                        <button
+                          type="button"
+                          aria-label={`Delete goal ${g.name}`}
+                          onClick={() => setConfirmDeleteGoalId(g.id)}
+                          className="ml-0.5 rounded-full p-0.5 text-[#A39E93] transition-colors hover:text-[#E11D48]"
+                        >
+                          <TrashIcon className="h-3 w-3" />
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
               </div>
             )}
           </div>

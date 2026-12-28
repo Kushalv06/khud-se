@@ -79,10 +79,10 @@ type ServerDebateEvent =
       isImpulseProbability: number;
       excuseType: string;
       breakdown?: {
-        goalAware: number;
-        thoughtfulPause: number;
+        realWorldNeed: number;
         clearReasoning: number;
-        notDismissive: number;
+        consciousChoice: number;
+        goalAndBudgetFit: number;
       };
       leaningToSkip?: boolean;
     }
@@ -203,7 +203,6 @@ export default function App() {
   const callStatusRef = useRef<"idle" | "connecting" | "live" | "stopping">("idle");
   const isAiGeneratingRef = useRef(false);
   const tokenRef = useRef<string | null>(token);
-  const handleEndCallRef = useRef<() => Promise<void>>(async () => {});
 
   callStatusRef.current = callStatus;
   isAiGeneratingRef.current = isAiGenerating;
@@ -473,24 +472,6 @@ export default function App() {
       }
     }
   }, [clearVerdictTimer, releaseCallResources, refreshAccountData, isEmbedMode]);
-
-  handleEndCallRef.current = handleEndCall;
-
-  // Auto-close overlay 2.6s after verdict finishes speaking (never cuts off audio
-  // and never suffers from a stale ws.onmessage closure).
-  useEffect(() => {
-    if (!verdict || !overlayOpen || isAiPlaying || isAiGenerating) {
-      clearVerdictTimer();
-      return;
-    }
-    clearVerdictTimer();
-    verdictTimerRef.current = window.setTimeout(() => {
-      void handleEndCallRef.current();
-    }, 2600);
-    return () => {
-      clearVerdictTimer();
-    };
-  }, [verdict, overlayOpen, isAiPlaying, isAiGenerating, clearVerdictTimer]);
 
   const handleDismissVerdict = useCallback(() => {
     void handleEndCall();

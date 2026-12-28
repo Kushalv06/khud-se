@@ -305,6 +305,17 @@ export function updateGoal(
   );
 }
 
+export function deleteGoal(
+  token: string,
+  id: string
+): Promise<{ deleted: boolean }> {
+  return requestJson<{ deleted: boolean }>(
+    `/api/goals/${encodeURIComponent(id)}`,
+    { method: "DELETE" },
+    token
+  );
+}
+
 export function fetchSessions(token: string): Promise<SessionsResponse> {
   return requestJson<SessionsResponse>("/api/sessions", { method: "GET" }, token);
 }

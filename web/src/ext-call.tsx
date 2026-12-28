@@ -86,10 +86,10 @@ type ServerDebateEvent =
       isImpulseProbability: number;
       excuseType: string;
       breakdown?: {
-        goalAware: number;
-        thoughtfulPause: number;
+        realWorldNeed: number;
         clearReasoning: number;
-        notDismissive: number;
+        consciousChoice: number;
+        goalAndBudgetFit: number;
       };
       leaningToSkip?: boolean;
     }
@@ -348,6 +348,25 @@ function ExtCallApp({ isStandalone }: { isStandalone: boolean }) {
     }
   }, []);
 
+  const notifyUnlockGranted = useCallback(() => {
+    if (isStandalone) {
+      if (originTabId > 0) {
+        try {
+          getChrome()?.runtime?.sendMessage({
+            type: "STANDALONE_UNLOCK_GRANTED",
+            tabId: originTabId,
+          });
+        } catch {
+          // Ignore sendMessage errors while closing or disconnected.
+        }
+      }
+      return;
+    }
+    if (window.parent !== window) {
+      window.parent.postMessage({ type: "KHUDSE_UNLOCK_GRANTED" }, "*");
+    }
+  }, [isStandalone, originTabId]);
+
   const notifyParentClose = useCallback(
     (outcome?: "unlocked" | "vaulted") => {
       if (endedRef.current) return;
@@ -355,15 +374,26 @@ function ExtCallApp({ isStandalone }: { isStandalone: boolean }) {
       clearVerdictTimer();
       if (isStandalone) {
         if (outcome && originTabId > 0) {
+          let closed = false;
+          const finishClose = () => {
+            if (closed) return;
+            closed = true;
+            window.close();
+          };
+          window.setTimeout(finishClose, 350);
           try {
-            getChrome()?.runtime?.sendMessage({
-              type: "STANDALONE_VERDICT",
-              tabId: originTabId,
-              outcome,
-            });
+            getChrome()?.runtime?.sendMessage(
+              {
+                type: "STANDALONE_VERDICT",
+                tabId: originTabId,
+                outcome,
+              },
+              () => finishClose()
+            );
           } catch {
-            // Ignore sendMessage failures while closing popup.
+            finishClose();
           }
+          return;
         }
         window.close();
         return;
@@ -380,17 +410,35 @@ function ExtCallApp({ isStandalone }: { isStandalone: boolean }) {
   );
 
   const openStandaloneFallback = useCallback(() => {
+    let closed = false;
+    const finish = () => {
+      if (closed) return;
+      closed = true;
+      notifyParentClose();
+    };
+    const fallbackTimer = window.setTimeout(finish, 350);
     try {
-      getChrome()?.runtime?.sendMessage({
-        type: "OPEN_CALL_WINDOW",
-        item,
-        price,
-        screen: getScreenMetrics(),
-      });
+      const ch = getChrome();
+      if (ch?.runtime?.sendMessage) {
+        ch.runtime.sendMessage(
+          {
+            type: "OPEN_CALL_WINDOW",
+            item,
+            price,
+            screen: getScreenMetrics(),
+          },
+          () => {
+            window.clearTimeout(fallbackTimer);
+            finish();
+          }
+        );
+        return;
+      }
     } catch {
       // Fall through to closing this overlay cleanly.
     }
-    notifyParentClose();
+    window.clearTimeout(fallbackTimer);
+    finish();
   }, [item, price, notifyParentClose]);
 
   const releaseResources = useCallback(async (waitForFlush: boolean) => {
@@ -757,6 +805,9 @@ function ExtCallApp({ isStandalone }: { isStandalone: boolean }) {
             };
             verdictRef.current = v;
             setVerdict(v);
+            if (v.outcome === "unlocked") {
+              notifyUnlockGranted();
+            }
             break;
           }
           case "error":
@@ -775,6 +826,17 @@ function ExtCallApp({ isStandalone }: { isStandalone: boolean }) {
 
       ws.onclose = (event) => {
         if (stoppingRef.current || seq !== callSeqRef.current) return;
+        if (verdictRef.current) {
+          void releaseResources(false).then(() => {
+            if (seq !== callSeqRef.current) return;
+            setIsUserSpeaking(false);
+            setIsAiPlaying(false);
+            setIsAiGenerating(false);
+            setUserPartial("");
+            setCallStatus("idle");
+          });
+          return;
+        }
         if (event.code === 4001) {
           setCallError("Authentication expired. Sign in on KhudSe and retry.");
         } else if (event.code === 4029) {
@@ -783,6 +845,8 @@ function ExtCallApp({ isStandalone }: { isStandalone: boolean }) {
               ? prev
               : event.reason || "Call limit reached. Please try again later."
           );
+        } else if (event.code === 1005 || event.code === 1006) {
+          setCallError("Connection dropped. Tap Restart Call to reconnect.");
         } else if (event.code !== 1000) {
           setCallError(
             `Call connection closed (${event.code}${event.reason ? `: ${event.reason}` : ""}).`
@@ -798,7 +862,7 @@ function ExtCallApp({ isStandalone }: { isStandalone: boolean }) {
         });
       };
     },
-    [item, price, releaseResources]
+    [item, price, releaseResources, notifyUnlockGranted]
   );
 
   const startLiveCall = useCallback(
@@ -1080,20 +1144,6 @@ function ExtCallApp({ isStandalone }: { isStandalone: boolean }) {
     };
   }, [startLiveCall, clearVerdictTimer, releaseResources]);
 
-  // Auto-close overlay 2.6s after verdict finishes speaking
-  useEffect(() => {
-    if (!verdict || isAiPlaying || isAiGenerating) {
-      clearVerdictTimer();
-      return;
-    }
-    verdictTimerRef.current = window.setTimeout(() => {
-      void handleEndCall();
-    }, 2600);
-    return () => {
-      clearVerdictTimer();
-    };
-  }, [verdict, isAiPlaying, isAiGenerating, clearVerdictTimer, handleEndCall]);
-
   if (micPromptNeeded) {
     return (
       <div className="fixed inset-0 flex items-center justify-center bg-[#0B0D10]/90 p-5 text-[#FCFBF9] backdrop-blur-2xl">
@@ -1191,6 +1241,7 @@ function ExtCallApp({ isStandalone }: { isStandalone: boolean }) {
         onManualVault={handleManualVault}
         onEndCall={() => void handleEndCall()}
         onDismissVerdict={() => void handleEndCall()}
+        onRetryCall={handleMicRetryClick}
       />
       {showColdStartNote && callStatus === "connecting" && !callError && (
         <div className="pointer-events-none fixed inset-x-0 top-14 z-[60] flex justify-center px-4">

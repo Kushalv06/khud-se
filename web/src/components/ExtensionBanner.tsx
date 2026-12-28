@@ -36,7 +36,16 @@ export function ExtensionBanner() {
               {t.extension.subtitle}
             </p>
 
-            <div className="pt-1">
+            <div className="flex flex-wrap items-center gap-3 pt-1">
+              <a
+                href="/khudse-extension.zip"
+                download="khudse-extension.zip"
+                className="inline-flex items-center gap-2 rounded-full bg-[#141517] px-5 py-2.5 text-sm font-medium text-[#FCFBF9] khudse-pill-shadow transition-colors hover:bg-[#1B4D3E]"
+              >
+                <PuzzleIcon className="h-3.5 w-3.5 text-[#34D399]" />
+                <span>{t.extension.downloadBtn}</span>
+              </a>
+
               <button
                 type="button"
                 onClick={() => setReplaySignal((n) => n + 1)}

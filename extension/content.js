@@ -3,16 +3,28 @@
   window.__khudseContentLoaded = true;
   document.getElementById("khudse-ext-host")?.remove();
 
+  const VAULT_STORAGE_KEY = "vaultedProducts";
+  const VAULT_DURATION_MS = 24 * 60 * 60 * 1000;
+  const UNLOCKED_STORAGE_KEY = "unlockedProducts";
+  const UNLOCK_DURATION_MS = 10 * 60 * 1000;
+  const HOST_UNLOCK_BYPASS_MS = 90 * 1000;
+
   const DEFAULT_SETTINGS = {
     enabled: true,
     whitelist: [],
-    appUrl: "https://khud-se.vercel.app",
+    minPrice: 0,
+    snoozeUntil: 0,
   };
 
   let settings = { ...DEFAULT_SETTINGS };
+  let unlockedMap = {};
   let bypassUntil = 0;
   let lastTargetEl = null;
+  let lastRawTargetEl = null;
+  let lastCallCtx = null;
   let lastInterceptAt = 0;
+  let interceptPending = false;
+  let currentCallUnlocked = false;
   let hostEl = null;
   let activeMessageHandler = null;
   let frameReadyTimer = null;
@@ -35,6 +47,205 @@
     };
   }
 
+  function getProductLockKey(ctx) {
+    const host = window.location.hostname.replace(/^www\./, "").toLowerCase();
+    const path = window.location.pathname || "/";
+    if (host.includes("amazon.")) {
+      const m = path.match(/\/(?:dp|gp\/product)\/([A-Z0-9]{10})/i);
+      if (m) return `amazon:${m[1].toUpperCase()}`;
+    }
+    if (host.includes("flipkart.")) {
+      const m = path.match(/\/p\/(itm[a-z0-9]+)/i);
+      if (m) return `flipkart:${m[1].toLowerCase()}`;
+    }
+    if (/(cart|viewcart|checkout|bag|basket|order)/i.test(path)) {
+      const slug = String(ctx?.item || "order")
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, "-")
+        .replace(/^-+|-+$/g, "")
+        .slice(0, 40) || "order";
+      const safePrice =
+        Number.isFinite(Number(ctx?.price)) && Number(ctx?.price) >= 0
+          ? Math.round(Number(ctx.price))
+          : 0;
+      return `${host}${path}:${slug}:${safePrice}`;
+    }
+    return `${host}${path}`;
+  }
+
+  function pruneExpiryMap(rawMap) {
+    const now = Date.now();
+    const cleaned = {};
+    let changed = false;
+    if (rawMap && typeof rawMap === "object") {
+      for (const [key, value] of Object.entries(rawMap)) {
+        const expiry =
+          typeof value === "number"
+            ? value
+            : value && typeof value === "object"
+              ? Number(value.vaultUntil)
+              : 0;
+        if (Number.isFinite(expiry) && expiry > now) {
+          cleaned[key] = value;
+        } else {
+          changed = true;
+        }
+      }
+    }
+    return { cleaned, changed };
+  }
+
+  function pruneVaultMap(rawMap) {
+    return pruneExpiryMap(rawMap);
+  }
+
+  function hydrateUnlockedMap() {
+    if (!isContextAlive()) return;
+    try {
+      chrome.storage.local.get({ [UNLOCKED_STORAGE_KEY]: {} }, (res) => {
+        if (chrome.runtime.lastError) return;
+        const { cleaned, changed } = pruneExpiryMap(res?.[UNLOCKED_STORAGE_KEY]);
+        unlockedMap = cleaned;
+        if (changed) {
+          chrome.storage.local.set({ [UNLOCKED_STORAGE_KEY]: cleaned });
+        }
+      });
+    } catch {
+      // Keep empty map if extension context is invalidated.
+    }
+  }
+
+  function isProductUnlocked(ctx) {
+    const now = Date.now();
+    const key = getProductLockKey(ctx);
+    const keyExpiry = Number(unlockedMap[key] || 0);
+    if (Number.isFinite(keyExpiry) && keyExpiry > now) {
+      return true;
+    }
+    const host = window.location.hostname.replace(/^www\./, "").toLowerCase();
+    const hostExpiry = Number(unlockedMap[`host:${host}`] || 0);
+    return Number.isFinite(hostExpiry) && hostExpiry > now;
+  }
+
+  function saveUnlockPass(ctx) {
+    const now = Date.now();
+    const host = window.location.hostname.replace(/^www\./, "").toLowerCase();
+    const key = getProductLockKey(ctx);
+    const { cleaned } = pruneExpiryMap(unlockedMap);
+    cleaned[key] = now + UNLOCK_DURATION_MS;
+    cleaned[`host:${host}`] = now + HOST_UNLOCK_BYPASS_MS;
+    unlockedMap = cleaned;
+
+    if (isContextAlive()) {
+      try {
+        chrome.storage.local.set({ [UNLOCKED_STORAGE_KEY]: cleaned });
+      } catch {
+        // Ignore invalidated context errors.
+      }
+    }
+    clearVaultLock(ctx);
+  }
+
+  hydrateUnlockedMap();
+
+  function readActiveVaultLock(ctx, callback) {
+    if (!isContextAlive()) {
+      callback(null);
+      return;
+    }
+    try {
+      chrome.storage.local.get({ [VAULT_STORAGE_KEY]: {} }, (res) => {
+        if (chrome.runtime.lastError) {
+          callback(null);
+          return;
+        }
+        const { cleaned, changed } = pruneVaultMap(res?.[VAULT_STORAGE_KEY]);
+        if (changed) {
+          chrome.storage.local.set({ [VAULT_STORAGE_KEY]: cleaned });
+        }
+        const key = getProductLockKey(ctx);
+        const entry = cleaned[key];
+        callback(entry && Number(entry.vaultUntil) > Date.now() ? entry : null);
+      });
+    } catch {
+      callback(null);
+    }
+  }
+
+  function saveVaultLock(ctx) {
+    if (!isContextAlive()) return;
+    const key = getProductLockKey(ctx);
+    const safeItem = String(ctx?.item || "Order").slice(0, 120);
+    const safePrice =
+      Number.isFinite(Number(ctx?.price)) && Number(ctx?.price) >= 0
+        ? Math.round(Number(ctx.price))
+        : 0;
+    try {
+      chrome.storage.local.get(
+        {
+          [VAULT_STORAGE_KEY]: {},
+          localSavedTotal: 0,
+          localPauseCount: 0,
+        },
+        (res) => {
+          if (chrome.runtime.lastError) return;
+          const { cleaned } = pruneVaultMap(res?.[VAULT_STORAGE_KEY]);
+          cleaned[key] = {
+            item: safeItem,
+            price: safePrice,
+            vaultUntil: Date.now() + VAULT_DURATION_MS,
+          };
+          const patch = { [VAULT_STORAGE_KEY]: cleaned };
+          if (safePrice > 0) {
+            patch.localSavedTotal =
+              Math.max(0, Math.round(Number(res?.localSavedTotal) || 0)) +
+              safePrice;
+            patch.localPauseCount =
+              Math.max(0, Math.round(Number(res?.localPauseCount) || 0)) + 1;
+          }
+          chrome.storage.local.set(patch);
+        }
+      );
+    } catch {
+      // Ignore invalidated context errors.
+    }
+  }
+
+  function clearVaultLock(ctx, callback) {
+    if (!isContextAlive()) {
+      callback?.();
+      return;
+    }
+    const key = getProductLockKey(ctx);
+    try {
+      chrome.storage.local.get({ [VAULT_STORAGE_KEY]: {} }, (res) => {
+        if (chrome.runtime.lastError) {
+          callback?.();
+          return;
+        }
+        const { cleaned } = pruneVaultMap(res?.[VAULT_STORAGE_KEY]);
+        if (key in cleaned) {
+          delete cleaned[key];
+          chrome.storage.local.set({ [VAULT_STORAGE_KEY]: cleaned }, () => {
+            callback?.();
+          });
+        } else {
+          callback?.();
+        }
+      });
+    } catch {
+      callback?.();
+    }
+  }
+
+  function formatCountdown(vaultUntil) {
+    const remainingMs = Math.max(0, Number(vaultUntil) - Date.now());
+    const totalMinutes = Math.max(1, Math.ceil(remainingMs / 60000));
+    const hours = Math.floor(totalMinutes / 60);
+    const mins = totalMinutes % 60;
+    return `${hours}h ${mins}m remaining`;
+  }
+
   function loadSettings() {
     if (!isContextAlive()) return;
     try {
@@ -43,10 +254,13 @@
         settings = {
           enabled: typeof items.enabled === "boolean" ? items.enabled : true,
           whitelist: Array.isArray(items.whitelist) ? items.whitelist : [],
-          appUrl:
-            typeof items.appUrl === "string" && items.appUrl.trim()
-              ? items.appUrl.trim()
-              : DEFAULT_SETTINGS.appUrl,
+          minPrice:
+            Number.isFinite(Number(items.minPrice)) && Number(items.minPrice) >= 0
+              ? Math.round(Number(items.minPrice))
+              : 0,
+          snoozeUntil: Number.isFinite(Number(items.snoozeUntil))
+            ? Number(items.snoozeUntil)
+            : 0,
         };
       });
     } catch {
@@ -63,6 +277,11 @@
           teardownExtensionListeners();
           return;
         }
+        if (areaName === "local" && changes[UNLOCKED_STORAGE_KEY]) {
+          const { cleaned } = pruneExpiryMap(changes[UNLOCKED_STORAGE_KEY].newValue);
+          unlockedMap = cleaned;
+          return;
+        }
         if (areaName !== "sync") return;
         if (changes.enabled) {
           settings.enabled = Boolean(changes.enabled.newValue);
@@ -72,8 +291,13 @@
             ? changes.whitelist.newValue
             : [];
         }
-        if (changes.appUrl && typeof changes.appUrl.newValue === "string") {
-          settings.appUrl = changes.appUrl.newValue.trim() || DEFAULT_SETTINGS.appUrl;
+        if (changes.minPrice) {
+          const val = Number(changes.minPrice.newValue);
+          settings.minPrice = Number.isFinite(val) && val >= 0 ? Math.round(val) : 0;
+        }
+        if (changes.snoozeUntil) {
+          const val = Number(changes.snoozeUntil.newValue);
+          settings.snoozeUntil = Number.isFinite(val) ? val : 0;
         }
       });
     } catch {
@@ -90,6 +314,7 @@
 
   function removePauseSheet() {
     clearFrameReadyTimer();
+    interceptPending = false;
     if (activeMessageHandler) {
       window.removeEventListener("message", activeMessageHandler);
       activeMessageHandler = null;
@@ -104,18 +329,40 @@
   function handleEscape(event) {
     if (event.key === "Escape") {
       event.preventDefault();
+      if (currentCallUnlocked) {
+        proceedOriginalAction();
+        return;
+      }
       removePauseSheet();
     }
   }
 
+  function handleVerdictOutcome(outcome, ctx) {
+    const resolvedCtx = ctx || lastCallCtx;
+    if (outcome === "unlocked") {
+      currentCallUnlocked = true;
+      saveUnlockPass(resolvedCtx);
+      proceedOriginalAction();
+      return;
+    }
+    if (outcome === "vaulted") {
+      currentCallUnlocked = false;
+      saveVaultLock(resolvedCtx);
+      removePauseSheet();
+      return;
+    }
+    removePauseSheet();
+  }
+
   function onRuntimeMessage(msg) {
     if (!msg || typeof msg !== "object") return;
+    if (msg.type === "KHUDSE_UNLOCK_GRANTED") {
+      currentCallUnlocked = true;
+      saveUnlockPass(lastCallCtx);
+      return;
+    }
     if (msg.type === "KHUDSE_VERDICT") {
-      if (msg.outcome === "unlocked") {
-        proceedOriginalAction();
-      } else {
-        removePauseSheet();
-      }
+      handleVerdictOutcome(msg.outcome, lastCallCtx);
     }
   }
 
@@ -165,34 +412,316 @@
     }
   }
 
-  function proceedOriginalAction() {
-    const target = lastTargetEl;
-    removePauseSheet();
-    bypassUntil = Date.now() + 8000;
-    if (target && target.isConnected) {
-      window.setTimeout(() => {
-        try {
-          const eventOpts = { bubbles: true, cancelable: true, button: 0 };
-          if (typeof PointerEvent === "function") {
-            target.dispatchEvent(new PointerEvent("pointerdown", eventOpts));
-            target.dispatchEvent(new PointerEvent("pointerup", eventOpts));
-          } else {
-            target.dispatchEvent(new MouseEvent("pointerdown", eventOpts));
-            target.dispatchEvent(new MouseEvent("pointerup", eventOpts));
-          }
-          if (typeof target.click === "function") {
-            target.click();
-          }
-        } catch {
-          // Ignore host-page re-render click errors.
-        }
-      }, 40);
+  function showUnlockedToast(message) {
+    document.getElementById("khudse-toast-host")?.remove();
+    const toastHost = document.createElement("div");
+    toastHost.id = "khudse-toast-host";
+    toastHost.style.cssText =
+      "position:fixed;left:50%;bottom:28px;transform:translateX(-50%);z-index:2147483647;pointer-events:none;";
+    const shadow = toastHost.attachShadow({ mode: "open" });
+    const style = document.createElement("style");
+    style.textContent = `
+      .toast {
+        font-family: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+        font-size: 13px;
+        font-weight: 600;
+        color: #ecfdf5;
+        background: #141517;
+        border: 1px solid rgba(52, 211, 153, 0.35);
+        padding: 11px 18px;
+        border-radius: 999px;
+        box-shadow: 0 14px 36px -10px rgba(0, 0, 0, 0.55);
+        white-space: nowrap;
+      }
+    `;
+    const pill = document.createElement("div");
+    pill.className = "toast";
+    pill.textContent = message;
+    shadow.appendChild(style);
+    shadow.appendChild(pill);
+    document.documentElement.appendChild(toastHost);
+    window.setTimeout(() => {
+      toastHost.remove();
+    }, 4000);
+  }
+
+  function resolveClickableTarget(btn, rawEl) {
+    if (btn && btn.isConnected) {
+      const tag = String(btn.tagName || "").toUpperCase();
+      if (tag === "BUTTON" || tag === "A" || tag === "INPUT") {
+        return btn;
+      }
+      const innerControl = btn.querySelector(
+        "input[type='submit'], input[type='button'], button, a[href]"
+      );
+      if (innerControl && innerControl.isConnected) {
+        return innerControl;
+      }
     }
+    if (rawEl && rawEl.isConnected && btn && btn.contains(rawEl)) {
+      return rawEl;
+    }
+    return btn && btn.isConnected ? btn : rawEl && rawEl.isConnected ? rawEl : null;
+  }
+
+  function proceedOriginalAction() {
+    const unlockCtx = lastCallCtx;
+    const btn = lastTargetEl;
+    const rawEl = lastRawTargetEl;
+    const startUrl = window.location.href;
+    currentCallUnlocked = false;
+    saveUnlockPass(unlockCtx);
+    bypassUntil = Date.now() + 15000;
+    removePauseSheet();
+
+    const clickTarget = resolveClickableTarget(btn, rawEl);
+    window.setTimeout(() => {
+      if (!clickTarget || !clickTarget.isConnected) {
+        showUnlockedToast("Unlocked! Click Buy Now to continue");
+        return;
+      }
+      try {
+        clickTarget.focus?.({ preventScroll: true });
+        const rect = clickTarget.getBoundingClientRect();
+        const clientX = Math.round(rect.left + rect.width / 2);
+        const clientY = Math.round(rect.top + rect.height / 2);
+        if (typeof PointerEvent === "function") {
+          const pointerOpts = {
+            bubbles: true,
+            cancelable: true,
+            view: window,
+            clientX,
+            clientY,
+            button: 0,
+            pointerId: 1,
+            isPrimary: true,
+            pointerType: "mouse",
+          };
+          clickTarget.dispatchEvent(new PointerEvent("pointerdown", pointerOpts));
+          clickTarget.dispatchEvent(new PointerEvent("pointerup", pointerOpts));
+        } else {
+          const mouseOpts = {
+            bubbles: true,
+            cancelable: true,
+            view: window,
+            clientX,
+            clientY,
+            button: 0,
+          };
+          clickTarget.dispatchEvent(new MouseEvent("mousedown", mouseOpts));
+          clickTarget.dispatchEvent(new MouseEvent("mouseup", mouseOpts));
+        }
+        if (typeof clickTarget.click === "function") {
+          clickTarget.click();
+        }
+        window.setTimeout(() => {
+          if (
+            window.location.href === startUrl &&
+            !document.getElementById("khudse-ext-host") &&
+            clickTarget.isConnected
+          ) {
+            showUnlockedToast(
+              "Unlocked — click Buy Now if the page didn't advance"
+            );
+          }
+        }, 900);
+      } catch {
+        showUnlockedToast("Unlocked! Click Buy Now to continue");
+      }
+    }, 60);
+  }
+
+  function showVaultLockCard(targetEl, lockEntry, frameTarget, ctx) {
+    removePauseSheet();
+    lastTargetEl = targetEl;
+    lastCallCtx = ctx;
+
+    const safePrice =
+      Number.isFinite(Number(lockEntry.price)) && Number(lockEntry.price) >= 0
+        ? Math.round(Number(lockEntry.price))
+        : Math.max(0, Math.round(Number(ctx.price) || 0));
+    const displayItem = String(lockEntry.item || ctx.item || "This item");
+    const priceLabel =
+      safePrice > 0 ? `₹${safePrice.toLocaleString("en-IN")}` : "";
+
+    const host = document.createElement("div");
+    host.id = "khudse-ext-host";
+    host.style.cssText =
+      "position:fixed;inset:0;z-index:2147483647;display:block;pointer-events:auto;";
+
+    const shadow = host.attachShadow({ mode: "open" });
+
+    const style = document.createElement("style");
+    style.textContent = `
+      :host { all: initial; }
+      * { box-sizing: border-box; font-family: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+      .backdrop {
+        position: fixed;
+        inset: 0;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: 20px;
+        background: rgba(11, 13, 16, 0.86);
+        backdrop-filter: blur(14px);
+        -webkit-backdrop-filter: blur(14px);
+        animation: ksFadeIn 220ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+      }
+      .card {
+        width: 100%;
+        max-width: 380px;
+        border-radius: 26px;
+        border: 1px solid rgba(255, 255, 255, 0.12);
+        background: #141517;
+        color: #fcfbf9;
+        padding: 28px 26px 24px;
+        text-align: center;
+        box-shadow: 0 28px 70px -20px rgba(0, 0, 0, 0.65);
+      }
+      .badge {
+        display: inline-flex;
+        align-items: center;
+        gap: 7px;
+        border-radius: 999px;
+        border: 1px solid rgba(52, 211, 153, 0.28);
+        background: rgba(27, 77, 62, 0.38);
+        color: #a7f3d0;
+        font-size: 12px;
+        font-weight: 600;
+        padding: 5px 12px;
+        margin-bottom: 16px;
+      }
+      .dot {
+        width: 7px;
+        height: 7px;
+        border-radius: 999px;
+        background: #34d399;
+      }
+      .title {
+        margin: 0;
+        font-family: "Newsreader", Georgia, serif;
+        font-size: 25px;
+        font-weight: 500;
+        line-height: 1.2;
+        letter-spacing: -0.015em;
+        color: #fcfbf9;
+      }
+      .item {
+        margin: 10px 0 0;
+        font-size: 13px;
+        line-height: 1.45;
+        color: rgba(246, 245, 241, 0.72);
+        display: -webkit-box;
+        -webkit-line-clamp: 2;
+        -webkit-box-orient: vertical;
+        overflow: hidden;
+      }
+      .sub {
+        margin: 6px 0 22px;
+        font-size: 13px;
+        color: rgba(246, 245, 241, 0.62);
+      }
+      .primary {
+        width: 100%;
+        border: none;
+        border-radius: 999px;
+        background: #1b4d3e;
+        color: #fcfbf9;
+        font-size: 14px;
+        font-weight: 600;
+        padding: 13px 18px;
+        cursor: pointer;
+        transition: background-color 150ms ease, transform 120ms ease;
+      }
+      .primary:hover {
+        background: #143b2f;
+        transform: translateY(-1px);
+      }
+      .secondary {
+        display: inline-block;
+        margin-top: 14px;
+        border: none;
+        background: transparent;
+        color: rgba(246, 245, 241, 0.58);
+        font-size: 12px;
+        font-weight: 500;
+        text-decoration: underline;
+        text-underline-offset: 4px;
+        cursor: pointer;
+        padding: 4px 8px;
+      }
+      .secondary:hover {
+        color: #fcfbf9;
+      }
+      @keyframes ksFadeIn {
+        from { opacity: 0; }
+        to { opacity: 1; }
+      }
+    `;
+
+    const backdrop = document.createElement("div");
+    backdrop.className = "backdrop";
+
+    const card = document.createElement("div");
+    card.className = "card";
+
+    const badge = document.createElement("div");
+    badge.className = "badge";
+    const dot = document.createElement("span");
+    dot.className = "dot";
+    const badgeText = document.createElement("span");
+    badgeText.textContent = formatCountdown(lockEntry.vaultUntil);
+    badge.appendChild(dot);
+    badge.appendChild(badgeText);
+
+    const title = document.createElement("h2");
+    title.className = "title";
+    title.textContent = "Held in your Cool-Off Vault";
+
+    const itemEl = document.createElement("p");
+    itemEl.className = "item";
+    itemEl.textContent = priceLabel ? `${displayItem} · ${priceLabel}` : displayItem;
+
+    const sub = document.createElement("p");
+    sub.className = "sub";
+    sub.textContent = priceLabel
+      ? `You chose to save ${priceLabel} toward your goal.`
+      : "You chose to pause on this purchase.";
+
+    const keepBtn = document.createElement("button");
+    keepBtn.type = "button";
+    keepBtn.className = "primary";
+    keepBtn.textContent = priceLabel ? `Keep ${priceLabel} Saved` : "Keep It Saved";
+    keepBtn.addEventListener("click", () => removePauseSheet());
+
+    const retryBtn = document.createElement("button");
+    retryBtn.type = "button";
+    retryBtn.className = "secondary";
+    retryBtn.textContent = "Talk to Inner Voice again";
+    retryBtn.addEventListener("click", () => {
+      showKhudSePauseSheet(targetEl, frameTarget, ctx);
+    });
+
+    card.appendChild(badge);
+    card.appendChild(title);
+    card.appendChild(itemEl);
+    card.appendChild(sub);
+    card.appendChild(keepBtn);
+    card.appendChild(retryBtn);
+    backdrop.appendChild(card);
+    shadow.appendChild(style);
+    shadow.appendChild(backdrop);
+
+    document.documentElement.appendChild(host);
+    hostEl = host;
+    window.addEventListener("keydown", handleEscape, true);
   }
 
   function showKhudSePauseSheet(targetEl, frameTarget, ctx) {
     removePauseSheet();
+    currentCallUnlocked = false;
     lastTargetEl = targetEl;
+    lastCallCtx = ctx;
 
     const host = document.createElement("div");
     host.id = "khudse-ext-host";
@@ -313,17 +842,23 @@
         return;
       }
 
+      if (data.type === "KHUDSE_UNLOCK_GRANTED") {
+        currentCallUnlocked = true;
+        saveUnlockPass(ctx);
+        return;
+      }
+
       if (data.type === "KHUDSE_VERDICT") {
-        if (data.outcome === "unlocked") {
-          proceedOriginalAction();
-        } else {
-          removePauseSheet();
-        }
+        handleVerdictOutcome(data.outcome, ctx);
         return;
       }
 
       if (data.type === "KHUDSE_EMBED_CLOSE") {
-        removePauseSheet();
+        if (currentCallUnlocked) {
+          proceedOriginalAction();
+        } else {
+          removePauseSheet();
+        }
       }
     };
 
@@ -357,6 +892,7 @@
       return;
     }
     if (!settings.enabled || Date.now() < bypassUntil) return;
+    if (settings.snoozeUntil > Date.now()) return;
     if (
       (event.type === "pointerdown" || event.type === "mousedown") &&
       typeof event.button === "number" &&
@@ -389,7 +925,7 @@
       return;
     }
 
-    if (hostEl) return;
+    if (interceptPending || hostEl) return;
 
     const extractor = window.__khudseExtractor;
     if (!extractor) return;
@@ -397,6 +933,10 @@
     if (!btn) return;
     const ctx = extractor.extractPurchaseContext(btn);
     if (ctx.price <= 0 && ctx.confidence === "low") return;
+    if (settings.minPrice > 0 && ctx.price > 0 && ctx.price < settings.minPrice) {
+      return;
+    }
+    if (isProductUnlocked(ctx)) return;
 
     // Resolve and validate iframe URL BEFORE preventing the click or appending a backdrop.
     const frameTarget = resolveCallIframeUrl(ctx);
@@ -405,13 +945,25 @@
       return;
     }
 
+    lastTargetEl = btn;
+    lastRawTargetEl = candidateEl;
+    lastCallCtx = ctx;
+    interceptPending = true;
     lastInterceptAt = Date.now();
     event.preventDefault();
     event.stopPropagation();
     if (typeof event.stopImmediatePropagation === "function") {
       event.stopImmediatePropagation();
     }
-    showKhudSePauseSheet(btn, frameTarget, ctx);
+
+    readActiveVaultLock(ctx, (lockEntry) => {
+      interceptPending = false;
+      if (lockEntry) {
+        showVaultLockCard(btn, lockEntry, frameTarget, ctx);
+      } else {
+        showKhudSePauseSheet(btn, frameTarget, ctx);
+      }
+    });
   }
 
   function maybeSwallowReleaseEvent(event) {

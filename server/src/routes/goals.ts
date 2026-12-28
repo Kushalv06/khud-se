@@ -512,6 +512,36 @@ goalsRouter.patch("/:id", async (req: Request, res: Response): Promise<void> => 
   }
 });
 
+goalsRouter.delete("/:id", async (req: Request, res: Response): Promise<void> => {
+  const goalId = String(req.params.id ?? "");
+  if (!Types.ObjectId.isValid(goalId)) {
+    res.status(400).json({ error: "Invalid goal ID" });
+    return;
+  }
+
+  try {
+    const userId = new Types.ObjectId(req.userId);
+    const deleted = await Goal.findOneAndDelete({ _id: goalId, userId });
+    if (!deleted) {
+      res.status(404).json({ error: "Goal not found" });
+      return;
+    }
+
+    if (deleted.isActive) {
+      const nextGoal = await Goal.findOne({ userId }).sort({ updatedAt: -1 });
+      if (nextGoal) {
+        nextGoal.isActive = true;
+        await nextGoal.save();
+      }
+    }
+
+    res.status(200).json({ deleted: true });
+  } catch (err) {
+    console.error("Delete goal error:", err);
+    res.status(500).json({ error: "Failed to delete goal" });
+  }
+});
+
 sessionsRouter.get("/", async (req: Request, res: Response): Promise<void> => {
   try {
     const userId = new Types.ObjectId(req.userId);

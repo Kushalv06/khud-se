@@ -22,10 +22,10 @@ export const EXCUSE_TYPES = [
 export type ExcuseType = (typeof EXCUSE_TYPES)[number];
 
 export interface AwarenessBreakdown {
-  goalAware: number;
-  thoughtfulPause: number;
+  realWorldNeed: number;
   clearReasoning: number;
-  notDismissive: number;
+  consciousChoice: number;
+  goalAndBudgetFit: number;
 }
 
 export interface PrismStateInput {
@@ -33,11 +33,15 @@ export interface PrismStateInput {
   price: number;
   goalName: string;
   goalRemaining: number;
+  hasGoal: boolean;
+  goalCompleted: boolean;
   strictnessLevel: number;
   turnNumber: number;
   latestExcuse: string;
   conversationSummary: string;
   recent7dSpendInr?: number;
+  previousScore?: number;
+  languageCode?: string;
 }
 
 export interface PrismEvaluation {
@@ -75,15 +79,36 @@ function isExcuseType(value: string): value is ExcuseType {
   return (EXCUSE_TYPES as readonly string[]).includes(value);
 }
 
+function clamp01(v: number): number {
+  return Math.max(0, Math.min(1, v));
+}
+
+function readNoul(answers: Record<string, unknown>, field: string): number | null {
+  const ans = answers[field];
+  if (ans && typeof ans === "object") {
+    const rec = ans as Record<string, unknown>;
+    if (
+      rec.type === "noul" &&
+      typeof rec.noul === "number" &&
+      Number.isFinite(rec.noul)
+    ) {
+      return clamp01(rec.noul);
+    }
+  }
+  console.warn(`[Prism] missing/invalid noul field: ${field}`);
+  return null;
+}
+
 /**
  * Evaluates mindful purchase awareness using Sarvam Prism (/v2/systemone).
- * Uses 5 transparent yes/no (noul) checks + 1 category choice in ONE call:
- *   - goalAware (30 pts): acknowledged their goal or cost trade-off
- *   - thoughtfulPause (30 pts): calm, reflective tone rather than reactive urge
- *   - clearReasoning (25 pts): articulated an honest, clear personal reason
- *   - notDismissive (15 pts): genuinely engaged instead of brushing off the reminder
- *   - decidedToSkip (verdict gate): explicitly chose to skip/postpone & save money
- * Never passes generation params (temperature, max_tokens, stream, images).
+ * Uses 5 context-aware yes/no (noul) checks + 1 category choice in ONE call:
+ *   - realWorldNeed (35 pts): essential or concrete real-life need/deadline
+ *   - clearReasoning (30 pts): honest, specific personal reason for buying now
+ *   - consciousChoice (20 pts): intentional choice vs blind impulse/FOMO
+ *   - goalAndBudgetFit (15 pts, active unfinished goal only): fits priorities
+ *   - decidedToSkip (verdict gate): explicitly committed to skipping now
+ * Weights re-normalize across valid fields and skip goalAndBudgetFit when no
+ * unfinished savings goal is active (preventing free points on impulse buys).
  */
 export async function evaluateWithPrism(
   state: PrismStateInput
@@ -102,57 +127,65 @@ export async function evaluateWithPrism(
         price_inr: state.price,
         savings_goal: state.goalName,
         goal_remaining_inr: state.goalRemaining,
+        has_savings_goal: state.hasGoal,
+        savings_goal_completed: state.goalCompleted,
         turn_number: state.turnNumber,
         latest_user_message: state.latestExcuse,
         full_conversation: state.conversationSummary,
+        previous_score: state.previousScore ?? 0,
+        active_language: state.languageCode ?? "en-IN",
         ...(typeof state.recent7dSpendInr === "number"
           ? { recent_7d_logged_spend_inr: state.recent7dSpendInr }
           : {}),
       },
       questions: {
-        goalAware: {
+        realWorldNeed: {
           type: "noul",
           instructions:
-            "Across the full conversation so far, has the user acknowledged their savings goal, their budget, or the real cost trade-off of this purchase (even if they still consciously choose to buy it)?",
+            "Considering both what the item actually is (e.g., medicine, medical/health care, fruits, groceries, essentials, work/study necessities) AND the user's real-life situation across the conversation (e.g., an upcoming tournament/match/event tomorrow, replacing something broken, an unavoidable obligation), is this a genuinely important or practically needed purchase?",
           criteria: {
-            true: "User shows awareness of the money, goal impact, priority, or trade-off involved",
-            false: "User ignores the cost and goal impact completely or brushes past it",
-          },
-        },
-        thoughtfulPause: {
-          type: "noul",
-          instructions:
-            "Across the full conversation so far, does the user sound like they actually paused and thought calmly about their choice rather than acting on a rushed or reactive impulse?",
-          criteria: {
-            true: "Calm, honest, self-aware, and deliberate decision-making",
-            false: "Rushed, defensive, purely craving-driven, or reacting without thinking",
+            true: "Item is a real essential (like medicine, basic food, health) OR solves a concrete, important real-life need/deadline the user explained (like a cricket bat needed for tomorrow's tournament).",
+            false:
+              "Purely optional want, luxury upgrade, boredom snack, sale hype, or no real practical need shown.",
           },
         },
         clearReasoning: {
           type: "noul",
           instructions:
-            "Across the full conversation so far, has the user given a clear, specific, honest personal reason for why this purchase makes sense for them right now?",
+            "Across the full conversation so far, has the user given an honest, clear, specific personal reason for buying this right now?",
           criteria: {
-            true: "Clear, specific personal reason (need, planned choice, meaningful occasion, or deliberate trade-off)",
-            false: "Vague, empty, or missing reason such as just wanting it or not thinking about it",
+            true: "Clear, concrete, honest personal reason (essential need, specific upcoming event/use, planned purchase, or deliberate trade-off).",
+            false: "Vague, empty, evasive, or purely craving/FOMO-based justification.",
           },
         },
-        notDismissive: {
+        consciousChoice: {
           type: "noul",
           instructions:
-            "Is the user engaging sincerely with the reminder instead of trying to dismiss, dodge, or skip the check-in?",
+            "Does the user sound grounded, honest, and intentional about this purchase rather than acting on blind impulse, boredom scrolling, or sale FOMO? NOTE: Needing something urgently for health, essentials, or an upcoming event counts as true, NOT impulse.",
           criteria: {
-            true: "Engages honestly and responds directly to the reflection prompt",
-            false: "Brushes off the reminder, gives a low-effort dodge, or refuses to reflect",
+            true: "Intentional, honest, self-aware, or genuinely necessary urgency.",
+            false:
+              "Reactive craving, boredom scrolling, defensive dodging, or FOMO/sale-driven urge.",
+          },
+        },
+        goalAndBudgetFit: {
+          type: "noul",
+          instructions:
+            "Does this purchase make reasonable sense relative to its cost and their active savings goal/budget? Score true if the item is an essential need or fits reasonably with their priorities.",
+          criteria: {
+            true: "Reasonable fit for their budget/priorities, or genuine real-world essential.",
+            false:
+              "Clearly clashes with an active unfinished savings goal for a non-essential impulse buy.",
           },
         },
         decidedToSkip: {
           type: "noul",
           instructions:
-            "Has the user explicitly decided to skip, cancel, or postpone buying this item to save their money?",
+            "Has the user explicitly and unambiguously decided to cancel, skip, or NOT buy this item right now?",
           criteria: {
-            true: "User commits to skipping, cancelling, waiting, not buying now, or saving the money toward their goal instead",
-            false: "User still wants to buy it, is undecided, or has not committed to skipping it",
+            true: "Clear, firm commitment to skip/cancel/not buy now (not mere hesitation or 'maybe').",
+            false:
+              "Still wants to buy, explaining their reason, thinking out loud, or undecided.",
           },
         },
         excuseType: {
@@ -164,81 +197,159 @@ export async function evaluateWithPrism(
       },
     });
 
-    const a = response.answers;
-    const goalAwareA = a.goalAware;
-    const thoughtfulA = a.thoughtfulPause;
-    const clearReasonA = a.clearReasoning;
-    const notDismissiveA = a.notDismissive;
-    const decidedToSkipA = a.decidedToSkip;
-    const excuseAnswer = a.excuseType;
+    const answers = response.answers as Record<string, unknown>;
+    const realWorldNeed = readNoul(answers, "realWorldNeed");
+    const clearReasoning = readNoul(answers, "clearReasoning");
+    const consciousChoice = readNoul(answers, "consciousChoice");
+    const goalAndBudgetFit = readNoul(answers, "goalAndBudgetFit");
+    const decidedToSkip = readNoul(answers, "decidedToSkip") ?? 0;
 
     if (
-      !goalAwareA ||
-      goalAwareA.type !== "noul" ||
-      !thoughtfulA ||
-      thoughtfulA.type !== "noul" ||
-      !clearReasonA ||
-      clearReasonA.type !== "noul" ||
-      !notDismissiveA ||
-      notDismissiveA.type !== "noul" ||
-      !decidedToSkipA ||
-      decidedToSkipA.type !== "noul" ||
-      !excuseAnswer ||
-      excuseAnswer.type !== "choice"
+      realWorldNeed === null &&
+      clearReasoning === null &&
+      consciousChoice === null &&
+      goalAndBudgetFit === null
     ) {
+      console.warn("[Prism] all 4 core awareness fields were missing/invalid");
       return null;
     }
 
-    const clamp01 = (v: number): number => Math.max(0, Math.min(1, v));
-    const goalAware = clamp01(goalAwareA.noul);
-    const thoughtfulPause = clamp01(thoughtfulA.noul);
-    const clearReasoning = clamp01(clearReasonA.noul);
-    const notDismissive = clamp01(notDismissiveA.noul);
-    const decidedToSkip = clamp01(decidedToSkipA.noul);
+    let excuseType: ExcuseType = "vague_excuse";
+    let excuseConfidence = 0;
+    let genuineNeedProbability = 0;
+    const rawExcuse = answers.excuseType;
+    if (rawExcuse && typeof rawExcuse === "object") {
+      const excRec = rawExcuse as Record<string, unknown>;
+      if (excRec.type === "choice" && typeof excRec.choice === "string") {
+        excuseType = isExcuseType(excRec.choice) ? excRec.choice : "vague_excuse";
+        const probs =
+          excRec.probabilities && typeof excRec.probabilities === "object"
+            ? (excRec.probabilities as Record<string, unknown>)
+            : null;
+        const chosenProb = probs?.[excRec.choice];
+        const genuineProb = probs?.genuine_need;
+        excuseConfidence =
+          typeof chosenProb === "number" && Number.isFinite(chosenProb)
+            ? clamp01(chosenProb)
+            : 0;
+        genuineNeedProbability =
+          typeof genuineProb === "number" && Number.isFinite(genuineProb)
+            ? clamp01(genuineProb)
+            : 0;
+      } else {
+        console.warn("[Prism] missing/invalid choice field: excuseType");
+      }
+    } else {
+      console.warn("[Prism] missing/invalid choice field: excuseType");
+    }
 
-    const excuseType: ExcuseType = isExcuseType(excuseAnswer.choice)
-      ? excuseAnswer.choice
-      : "vague_excuse";
-    const excuseConfidence = excuseAnswer.probabilities[excuseAnswer.choice] ?? 0;
-    const genuineNeedProbability = clamp01(
-      excuseAnswer.probabilities.genuine_need ?? 0
-    );
+    // Non-English calibration: Sarvam Prism probabilities tend to be slightly
+    // more conservative on Indian languages than English.
+    const isIndic =
+      Boolean(state.languageCode) && state.languageCode !== "en-IN";
+    const langScale = isIndic ? 1.12 : 1;
+    const scalePct = (v: number): number =>
+      Math.min(100, Math.round(v * 100 * langScale));
 
-    // Fair, universal 0-100 mindful awareness score (zero hardcoded keywords).
-    // Clear honest reasoning gets slightly more weight than reciting the savings goal.
-    const baseScore = Math.round(
-      goalAware * 25 +
-        thoughtfulPause * 25 +
-        clearReasoning * 30 +
-        notDismissive * 20
-    );
+    const hasActiveUnfinishedGoal = state.hasGoal && !state.goalCompleted;
 
-    // If Prism itself judges the reason as a sincere, genuine real-world need
-    // (across any domain), do not punish the user for not reciting their goal name.
-    const genuineNeedLift =
-      genuineNeedProbability >= 0.6 && notDismissive >= 0.45
-        ? Math.round(genuineNeedProbability * 78 + notDismissive * 20)
+    // Re-normalize dynamically across valid fields only, and omit
+    // goalAndBudgetFit when there is no active unfinished goal.
+    const weightedEntries: Array<{ value: number; weight: number }> = [];
+    if (realWorldNeed !== null) {
+      weightedEntries.push({ value: scalePct(realWorldNeed), weight: 0.35 });
+    }
+    if (clearReasoning !== null) {
+      weightedEntries.push({ value: scalePct(clearReasoning), weight: 0.3 });
+    }
+    if (consciousChoice !== null) {
+      weightedEntries.push({ value: scalePct(consciousChoice), weight: 0.2 });
+    }
+    if (hasActiveUnfinishedGoal && goalAndBudgetFit !== null) {
+      weightedEntries.push({ value: scalePct(goalAndBudgetFit), weight: 0.15 });
+    }
+
+    const totalWeight = weightedEntries.reduce((sum, e) => sum + e.weight, 0);
+    const baseScore =
+      totalWeight > 0
+        ? Math.round(
+            weightedEntries.reduce((sum, e) => sum + e.value * e.weight, 0) /
+              totalWeight
+          )
         : 0;
-    const convictionScore = Math.min(100, Math.max(baseScore, genuineNeedLift));
+
+    const needPct = realWorldNeed !== null ? scalePct(realWorldNeed) : baseScore;
+    const reasonPct =
+      clearReasoning !== null ? scalePct(clearReasoning) : baseScore;
+    let clarityPct =
+      consciousChoice !== null ? scalePct(consciousChoice) : baseScore;
+    let fitPct =
+      hasActiveUnfinishedGoal && goalAndBudgetFit !== null
+        ? scalePct(goalAndBudgetFit)
+        : Math.round((needPct + clarityPct) / 2);
+
+    // Smooth genuine-need lift (also fills blobs so real needs look responsive).
+    const needRaw = realWorldNeed ?? 0;
+    const reasonRaw = clearReasoning ?? 0;
+    const needSignal = Math.max(
+      clamp01(needRaw * langScale),
+      clamp01(genuineNeedProbability * langScale)
+    );
+    const reasonScaled = clamp01(reasonRaw * langScale);
+    let needLift = 0;
+    if (needSignal >= 0.55 && reasonScaled >= 0.35) {
+      needLift = Math.round(needSignal * 72 + reasonScaled * 24);
+      clarityPct = Math.max(clarityPct, Math.round(needSignal * 80));
+      fitPct = Math.max(fitPct, Math.round(needSignal * 85));
+    }
+
+    const convictionScore = Math.min(100, Math.max(baseScore, needLift));
+    const breakdown: AwarenessBreakdown = {
+      realWorldNeed: needPct,
+      clearReasoning: reasonPct,
+      consciousChoice: clarityPct,
+      goalAndBudgetFit: fitPct,
+    };
+    const isImpulseProbability = Number(
+      (1 - (consciousChoice ?? 0.5)).toFixed(3)
+    );
+    const skipProb = Number(decidedToSkip.toFixed(3));
+    const inputTokens = response.usage?.input_tokens ?? 0;
+
+    console.log("[Prism]", {
+      turn: state.turnNumber,
+      score: convictionScore,
+      baseScore,
+      needLift,
+      excuseType,
+      skipProb,
+      genuineNeedProb: Number(genuineNeedProbability.toFixed(3)),
+      inputTokens,
+      breakdown,
+    });
 
     return {
       convictionScore,
-      isImpulseProbability: Number((1 - thoughtfulPause).toFixed(3)),
-      decidedToSkipProbability: Number(decidedToSkip.toFixed(3)),
+      isImpulseProbability,
+      decidedToSkipProbability: skipProb,
       genuineNeedProbability: Number(genuineNeedProbability.toFixed(3)),
       excuseType,
       excuseConfidence: Number(excuseConfidence.toFixed(3)),
       threshold,
-      inputTokens: response.usage?.input_tokens ?? 0,
-      breakdown: {
-        goalAware: Math.round(goalAware * 100),
-        thoughtfulPause: Math.round(thoughtfulPause * 100),
-        clearReasoning: Math.round(clearReasoning * 100),
-        notDismissive: Math.round(notDismissive * 100),
-      },
+      inputTokens,
+      breakdown,
     };
   } catch (err) {
-    console.error("Sarvam Prism evaluation failed:", err);
+    const details =
+      err && typeof err === "object"
+        ? {
+            name: (err as { name?: unknown }).name,
+            statusCode: (err as { statusCode?: unknown }).statusCode,
+            message: (err as { message?: unknown }).message,
+            body: (err as { body?: unknown }).body,
+          }
+        : { message: String(err) };
+    console.error("[Prism] Sarvam Prism evaluation failed:", details);
     return null;
   }
 }

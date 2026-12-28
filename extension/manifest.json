@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "KhudSe - Your Inner Voice",
-  "version": "1.4.1",
+  "version": "1.5.0",
   "description": "Pauses impulse checkouts on any website and starts a live call in your own inner voice.",
   "incognito": "split",
   "permissions": ["storage", "tabs", "scripting"],

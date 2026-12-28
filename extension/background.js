@@ -1,27 +1,8 @@
-const DEFAULT_APP_URL = "https://khud-se.vercel.app";
+const PROD_APP_URL = "https://khud-se.vercel.app";
 const PROD_API_BASE = "https://khud-se.onrender.com";
-const LOCAL_API_BASE = "http://localhost:4000";
-
-function tokenStorageKeyForApi(apiBase) {
-  return apiBase === LOCAL_API_BASE ? "authToken_local" : "authToken_prod";
-}
-
-function normalizeBaseUrl(raw) {
-  const value = typeof raw === "string" ? raw.trim() : "";
-  if (!value) return DEFAULT_APP_URL;
-  return value.replace(/\/+$/, "");
-}
-
-function resolveApiBase(appUrl) {
-  const cleaned = normalizeBaseUrl(appUrl);
-  if (
-    cleaned.startsWith("http://localhost") ||
-    cleaned.startsWith("http://127.0.0.1")
-  ) {
-    return LOCAL_API_BASE;
-  }
-  return PROD_API_BASE;
-}
+const PROD_TOKEN_KEY = "authToken_prod";
+const LEGACY_TOKEN_KEY = "authToken";
+const POPUP_TIMEOUT_MS = 4000;
 
 function storageGet(area, defaults) {
   return new Promise((resolve) => {
@@ -78,6 +59,23 @@ chrome.runtime.onInstalled.addListener(() => {
   void injectIntoOpenTabs();
 });
 
+async function getStoredProdToken() {
+  const local = await storageGet("local", {
+    [PROD_TOKEN_KEY]: null,
+    [LEGACY_TOKEN_KEY]: null,
+  });
+  const primary =
+    typeof local[PROD_TOKEN_KEY] === "string"
+      ? local[PROD_TOKEN_KEY].trim()
+      : "";
+  if (primary) return primary;
+  const legacy =
+    typeof local[LEGACY_TOKEN_KEY] === "string"
+      ? local[LEGACY_TOKEN_KEY].trim()
+      : "";
+  return legacy;
+}
+
 async function resolveScreenBounds(rawScreen) {
   if (
     rawScreen &&
@@ -129,15 +127,12 @@ function computeCenteredPopupBounds(screen) {
   return { width, height, left, top };
 }
 
-async function resolveAuthAndPrefs(apiBase) {
-  const tokenKey = tokenStorageKeyForApi(apiBase);
-  const local = await storageGet("local", { [tokenKey]: null });
-  const existing =
-    typeof local[tokenKey] === "string" ? local[tokenKey].trim() : "";
+async function resolveAuthAndPrefs() {
+  const existing = await getStoredProdToken();
 
   if (existing) {
     try {
-      const meRes = await fetch(`${apiBase}/api/auth/me`, {
+      const meRes = await fetch(`${PROD_API_BASE}/api/auth/me`, {
         headers: { Authorization: `Bearer ${existing}` },
       });
       if (meRes.ok) {
@@ -149,14 +144,16 @@ async function resolveAuthAndPrefs(apiBase) {
         };
       }
       if (meRes.status === 401) {
-        chrome.storage.local.remove(tokenKey);
+        chrome.storage.local.remove([PROD_TOKEN_KEY, LEGACY_TOKEN_KEY]);
       }
     } catch {
       // Fall through to guest login if /me request fails.
     }
   }
 
-  const guestRes = await fetch(`${apiBase}/api/auth/guest`, { method: "POST" });
+  const guestRes = await fetch(`${PROD_API_BASE}/api/auth/guest`, {
+    method: "POST",
+  });
   if (!guestRes.ok) {
     const errText = await guestRes.text().catch(() => "");
     throw new Error(
@@ -164,7 +161,7 @@ async function resolveAuthAndPrefs(apiBase) {
     );
   }
   const guestData = await guestRes.json();
-  chrome.storage.local.set({ [tokenKey]: guestData.token });
+  chrome.storage.local.set({ [PROD_TOKEN_KEY]: guestData.token });
   return {
     token: guestData.token,
     defaultLang: guestData?.user?.defaultLang || "en-IN",
@@ -172,18 +169,97 @@ async function resolveAuthAndPrefs(apiBase) {
   };
 }
 
+async function getPopupStatus() {
+  const local = await storageGet("local", {
+    localSavedTotal: 0,
+    localPauseCount: 0,
+  });
+  const localSaved = Math.max(0, Math.round(Number(local.localSavedTotal) || 0));
+  const localPauses = Math.max(0, Math.round(Number(local.localPauseCount) || 0));
+
+  const fallback = {
+    signedIn: false,
+    hasClonedVoice: false,
+    savedTotal: localSaved,
+    pauseCount: localPauses,
+    appUrl: PROD_APP_URL,
+  };
+
+  const token = await getStoredProdToken();
+  if (!token) {
+    return fallback;
+  }
+
+  try {
+    const headers = { Authorization: `Bearer ${token}` };
+    const [meRes, goalsRes] = await Promise.all([
+      fetch(`${PROD_API_BASE}/api/auth/me`, {
+        headers,
+        signal: AbortSignal.timeout(POPUP_TIMEOUT_MS),
+      }),
+      fetch(`${PROD_API_BASE}/api/goals`, {
+        headers,
+        signal: AbortSignal.timeout(POPUP_TIMEOUT_MS),
+      }).catch(() => null),
+    ]);
+
+    if (!meRes.ok) {
+      return fallback;
+    }
+    const meData = await meRes.json();
+    const user = meData?.user;
+    let savedTotal = localSaved;
+    let pauseCount = localPauses;
+
+    if (goalsRes && goalsRes.ok) {
+      const goalsData = await goalsRes.json().catch(() => null);
+      const apiSaved = Number(goalsData?.stats?.totalSaved);
+      const apiPauses = Number(goalsData?.stats?.vaultedCount);
+      if (Number.isFinite(apiSaved) && apiSaved >= 0) {
+        savedTotal = Math.max(savedTotal, Math.round(apiSaved));
+      }
+      if (Number.isFinite(apiPauses) && apiPauses >= 0) {
+        pauseCount = Math.max(pauseCount, Math.round(apiPauses));
+      }
+    }
+
+    return {
+      signedIn: Boolean(user && !user.isGuest),
+      hasClonedVoice: Boolean(user?.voiceId),
+      savedTotal,
+      pauseCount,
+      appUrl: PROD_APP_URL,
+    };
+  } catch {
+    return fallback;
+  }
+}
+
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (!msg || typeof msg !== "object") return false;
+
+  if (msg.type === "GET_POPUP_STATUS") {
+    void getPopupStatus()
+      .then((status) => sendResponse(status))
+      .catch(() =>
+        sendResponse({
+          signedIn: false,
+          hasClonedVoice: false,
+          savedTotal: 0,
+          pauseCount: 0,
+          appUrl: PROD_APP_URL,
+        })
+      );
+    return true;
+  }
 
   if (msg.type === "GET_CALL_AUTH") {
     void (async () => {
       try {
-        const syncSettings = await storageGet("sync", { appUrl: DEFAULT_APP_URL });
-        const apiBase = resolveApiBase(syncSettings.appUrl);
-        const auth = await resolveAuthAndPrefs(apiBase);
+        const auth = await resolveAuthAndPrefs();
         sendResponse({
           ok: true,
-          apiBase,
+          apiBase: PROD_API_BASE,
           token: auth.token,
           defaultLang: auth.defaultLang,
           voiceMode: auth.voiceMode,
@@ -238,6 +314,21 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         }
       );
     })();
+    return true;
+  }
+
+  if (msg.type === "STANDALONE_UNLOCK_GRANTED") {
+    const validTabId = Number.isInteger(msg.tabId) && msg.tabId > 0;
+    if (validTabId) {
+      chrome.tabs.sendMessage(
+        msg.tabId,
+        { type: "KHUDSE_UNLOCK_GRANTED" },
+        () => {
+          void chrome.runtime.lastError;
+        }
+      );
+    }
+    sendResponse({ ok: validTabId });
     return true;
   }
 

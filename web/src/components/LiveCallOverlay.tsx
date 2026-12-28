@@ -31,10 +31,10 @@ export interface CallPrismState {
   isImpulseProbability: number;
   excuseType: string;
   breakdown?: {
-    goalAware: number;
-    thoughtfulPause: number;
+    realWorldNeed: number;
     clearReasoning: number;
-    notDismissive: number;
+    consciousChoice: number;
+    goalAndBudgetFit: number;
   };
   leaningToSkip?: boolean;
 }
@@ -79,6 +79,7 @@ interface LiveCallOverlayProps {
   onManualVault: () => void;
   onEndCall: () => void;
   onDismissVerdict: () => void;
+  onRetryCall?: () => void;
 }
 
 function formatCallDuration(seconds: number): string {
@@ -137,6 +138,7 @@ export function LiveCallOverlay({
   onManualVault,
   onEndCall,
   onDismissVerdict,
+  onRetryCall,
 }: LiveCallOverlayProps) {
   const [showTranscript, setShowTranscript] = useState(false);
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
@@ -151,7 +153,13 @@ export function LiveCallOverlay({
   }, []);
 
   const orbSize =
-    viewportHeight < 660 ? 140 : viewportHeight < 760 ? 176 : 224;
+    viewportHeight < 640
+      ? 108
+      : viewportHeight < 740
+        ? 136
+        : viewportHeight < 860
+          ? 164
+          : 192;
 
   useEffect(() => {
     if (!isOpen) {
@@ -169,7 +177,7 @@ export function LiveCallOverlay({
   }, [isOpen]);
 
   useEffect(() => {
-    if (!isOpen || callStatus !== "live" || verdict) {
+    if (!isOpen || callStatus !== "live") {
       return;
     }
     const startedAt = Date.now() - elapsedSeconds * 1000;
@@ -180,7 +188,7 @@ export function LiveCallOverlay({
       window.clearInterval(timer);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isOpen, callStatus, verdict]);
+  }, [isOpen, callStatus]);
 
   if (!isOpen) {
     return null;
@@ -209,11 +217,14 @@ export function LiveCallOverlay({
 
   const score = prismState?.convictionScore ?? 0;
   const targetThreshold = prismState?.threshold ?? threshold;
-  const breakdown = prismState?.breakdown ?? {
-    goalAware: 0,
-    thoughtfulPause: 0,
-    clearReasoning: 0,
-    notDismissive: 0,
+  const rawB = prismState?.breakdown as
+    | Partial<Record<string, number>>
+    | undefined;
+  const breakdown = {
+    realWorldNeed: rawB?.realWorldNeed ?? rawB?.goalAware ?? 0,
+    clearReasoning: rawB?.clearReasoning ?? 0,
+    consciousChoice: rawB?.consciousChoice ?? rawB?.thoughtfulPause ?? 0,
+    goalAndBudgetFit: rawB?.goalAndBudgetFit ?? rawB?.notDismissive ?? 0,
   };
 
   const saveAmountLabel =
@@ -226,7 +237,7 @@ export function LiveCallOverlay({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex h-dvh flex-col items-center justify-between overflow-hidden bg-[#0B0D10]/90 px-4 py-4 text-[#F6F5F1] backdrop-blur-2xl sm:px-8 sm:py-5 lg:px-14 animate-overlay-in"
+      className="fixed inset-0 z-50 grid h-dvh grid-rows-[auto_minmax(0,1fr)_auto] justify-items-center overflow-hidden bg-[#0B0D10]/90 px-4 py-3 text-[#F6F5F1] backdrop-blur-2xl sm:px-8 sm:py-4 lg:px-14 animate-overlay-in"
       role="dialog"
       aria-modal="true"
       aria-label="Live call with your Inner Voice"
@@ -271,73 +282,39 @@ export function LiveCallOverlay({
         </div>
       </div>
 
-      {/* Center stage: centered orb + wide editorial captions + organic energy bar & liquid blobs */}
-      <div className="flex min-h-0 w-full max-w-6xl flex-1 flex-col items-center justify-center gap-3 overflow-y-auto py-2 sm:gap-4">
-        <div className="relative flex shrink-0 items-center justify-center">
-          <VoiceOrbCanvas
-            mode="call"
-            mood={currentMood}
-            playerRef={playerRef}
-            micAnalyserRef={micAnalyserRef}
-            isAiSpeaking={isAiSpeaking}
-            isUserSpeaking={isUserSpeaking}
-            size={orbSize}
-          />
-        </div>
-
-        {/* Verdict state */}
-        {verdict ? (
-          <div
-            className={`flex max-w-md flex-col items-center gap-3 rounded-3xl border px-7 py-6 text-center animate-caption-rise ${
-              verdict.outcome === "unlocked"
-                ? "border-[#34D399]/30 bg-[#34D399]/10 text-[#ECFDF5]"
-                : "border-white/15 bg-white/[0.06] text-white"
-            }`}
-          >
-            <div className="flex items-center gap-2.5 text-base font-medium">
-              {verdict.outcome === "unlocked" ? (
-                <CheckCircleIcon className="h-5 w-5 text-[#34D399]" />
-              ) : (
-                <VaultIcon className="h-5 w-5 text-[#34D399]" />
-              )}
-              <span>
-                {verdict.outcome === "unlocked"
-                  ? "All yours - buy mindfully"
-                  : verdict.reason === "decided_to_skip" ||
-                      verdict.reason === "manual_vault"
-                    ? `Nice call, saved ₹${verdict.savedAmount.toLocaleString("en-IN")}`
-                    : `Held safely · ₹${verdict.savedAmount.toLocaleString("en-IN")} saved`}
-              </span>
-            </div>
-            <p className="text-xs leading-relaxed text-white/65">
-              {verdict.outcome === "unlocked"
-                ? "You paused and thought it through clearly."
-                : "Set aside in your cool-off vault toward your goal."}
-            </p>
-            <button
-              type="button"
-              onClick={onDismissVerdict}
-              className="mt-1 rounded-full bg-[#FCFBF9] px-6 py-2 text-xs font-semibold text-[#141517] transition-opacity hover:opacity-90"
-            >
-              Done
-            </button>
+      {/* Center stage: pinned outer scroll wrapper with inner flex centering */}
+      <div className="min-h-0 w-full max-w-6xl overflow-y-auto overscroll-contain py-2">
+        <div className="flex min-h-full flex-col items-center justify-center gap-3 sm:gap-4">
+          <div className="relative flex shrink-0 items-center justify-center">
+            <VoiceOrbCanvas
+              mode="call"
+              mood={currentMood}
+              playerRef={playerRef}
+              micAnalyserRef={micAnalyserRef}
+              isAiSpeaking={isAiSpeaking}
+              isUserSpeaking={isUserSpeaking}
+              size={orbSize}
+            />
           </div>
-        ) : (
-          <div className="flex min-h-[64px] w-full flex-col items-center justify-center gap-3 px-2 text-center sm:min-h-[96px] sm:px-6">
-            <p className="w-full max-w-xl text-balance font-serif text-[21px] leading-[1.28] tracking-[-0.01em] text-[#FCFBF9] sm:text-[28px] md:max-w-3xl lg:max-w-4xl lg:text-[34px] xl:max-w-5xl">
-              {latestAi ? (
-                <AiSyncedCaption
-                  entry={latestAi}
-                  playerRef={playerRef}
-                  isAiPlaying={isAiPlaying}
-                  isAiGenerating={isAiGenerating}
-                />
-              ) : callStatus === "connecting" ? (
-                "Connecting you with your inner voice…"
-              ) : (
-                "Listening. Tell your inner voice why you want this."
-              )}
-            </p>
+
+          {/* Live captions remain mounted even after verdict so users can keep chatting */}
+          <div className="flex min-h-[64px] w-full flex-col items-center justify-center gap-2.5 px-2 text-center sm:min-h-[84px] sm:px-6">
+            <div className="max-h-[24vh] w-full overflow-y-auto px-2">
+              <p className="mx-auto w-full max-w-xl text-balance font-serif text-[21px] leading-[1.28] tracking-[-0.01em] text-[#FCFBF9] sm:text-[26px] md:max-w-3xl lg:max-w-4xl lg:text-[32px] xl:max-w-5xl">
+                {latestAi ? (
+                  <AiSyncedCaption
+                    entry={latestAi}
+                    playerRef={playerRef}
+                    isAiPlaying={isAiPlaying}
+                    isAiGenerating={isAiGenerating}
+                  />
+                ) : callStatus === "connecting" ? (
+                  "Connecting you with your inner voice…"
+                ) : (
+                  "Listening. Tell your inner voice why you want this."
+                )}
+              </p>
+            </div>
 
             {captionUserText && (
               <UserLiveCaption
@@ -356,73 +333,118 @@ export function LiveCallOverlay({
               </button>
             )}
           </div>
-        )}
 
-        {error && (
-          <div className="max-w-md rounded-2xl border border-rose-400/30 bg-rose-500/12 px-4 py-2 text-center text-xs text-rose-100">
-            {error}
-          </div>
-        )}
-
-        {/* Cardless live voice line + organic rising-liquid awareness blobs */}
-        <div className="flex w-full max-w-md flex-col items-center gap-4 pt-2 sm:max-w-lg lg:max-w-xl">
-          <LiveEnergyBar
-            mood={currentMood}
-            progress={score}
-            threshold={targetThreshold}
-            isAiSpeaking={isAiSpeaking}
-            isUserSpeaking={isUserSpeaking}
-            playerRef={playerRef}
-            micAnalyserRef={micAnalyserRef}
-          />
-
-          <div
-            className="flex w-full items-center justify-between px-4 sm:px-8"
-            aria-label="Conversation depth"
-          >
-            <LiquidBlobMeter
-              mood={currentMood}
-              label="Goal"
-              description="Staying mindful of what you're saving for"
-              value={breakdown.goalAware}
-              variant={0}
-            />
-            <LiquidBlobMeter
-              mood={currentMood}
-              label="Pause"
-              description="Slowing down before deciding"
-              value={breakdown.thoughtfulPause}
-              variant={1}
-            />
-            <LiquidBlobMeter
-              mood={currentMood}
-              label="Reason"
-              description="Giving yourself an honest reason"
-              value={breakdown.clearReasoning}
-              variant={2}
-            />
-            <LiquidBlobMeter
-              mood={currentMood}
-              label="Open"
-              description="Staying honest in the conversation"
-              value={breakdown.notDismissive}
-              variant={3}
-            />
-          </div>
-
-          {recalledMemories.length > 0 && (
-            <div className="flex flex-wrap items-center justify-center gap-3 pt-1 text-[11px] text-[#A7F3D0]/80">
-              {recalledMemories.map((match, idx) => (
-                <span
-                  key={`${match.item}-${idx}`}
-                  className="inline-flex items-center gap-1.5"
-                >
-                  <SparkMemoryIcon className="h-3 w-3 shrink-0 text-[#34D399]" />
-                  <span>Remembers “{match.item}”</span>
+          {/* Compact non-blocking verdict action banner */}
+          {verdict && (
+            <div
+              className={`flex max-w-lg flex-wrap items-center justify-center gap-3 rounded-2xl border px-4 py-2.5 text-center animate-caption-rise ${
+                verdict.outcome === "unlocked"
+                  ? "border-[#34D399]/35 bg-[#34D399]/12 text-[#ECFDF5]"
+                  : "border-white/15 bg-white/[0.08] text-white"
+              }`}
+            >
+              <div className="flex items-center gap-2 text-xs font-medium sm:text-sm">
+                {verdict.outcome === "unlocked" ? (
+                  <CheckCircleIcon className="h-4 w-4 shrink-0 text-[#34D399]" />
+                ) : (
+                  <VaultIcon className="h-4 w-4 shrink-0 text-[#34D399]" />
+                )}
+                <span>
+                  {verdict.outcome === "unlocked"
+                    ? "Unlocked · buy mindfully"
+                    : `Saved ₹${verdict.savedAmount.toLocaleString("en-IN")} to 24h Cool-Off Vault`}
                 </span>
-              ))}
+              </div>
+              <button
+                type="button"
+                onClick={onDismissVerdict}
+                className="rounded-full bg-[#FCFBF9] px-4 py-1.5 text-xs font-semibold text-[#141517] transition-opacity hover:opacity-90"
+              >
+                {verdict.outcome === "unlocked" ? "Proceed to Buy" : "Done"}
+              </button>
+              {verdict.outcome === "unlocked" && (
+                <span className="text-[11px] text-white/60">
+                  or keep chatting
+                </span>
+              )}
             </div>
           )}
+
+          {error && (
+            <div className="flex max-w-md flex-wrap items-center justify-center gap-2.5 rounded-2xl border border-rose-400/30 bg-rose-500/12 px-4 py-2 text-center text-xs text-rose-100">
+              <span>{error}</span>
+              {onRetryCall && callStatus === "idle" && !verdict && (
+                <button
+                  type="button"
+                  onClick={onRetryCall}
+                  className="shrink-0 rounded-full bg-[#FCFBF9] px-3 py-1 text-[11px] font-semibold text-[#141517] transition-opacity hover:opacity-90"
+                >
+                  Restart Call
+                </button>
+              )}
+            </div>
+          )}
+
+          {/* Cardless live voice line + organic rising-liquid awareness blobs */}
+          <div className="flex w-full max-w-md flex-col items-center gap-3.5 pt-1 sm:max-w-lg lg:max-w-xl">
+            <LiveEnergyBar
+              mood={currentMood}
+              progress={score}
+              threshold={targetThreshold}
+              isAiSpeaking={isAiSpeaking}
+              isUserSpeaking={isUserSpeaking}
+              playerRef={playerRef}
+              micAnalyserRef={micAnalyserRef}
+            />
+
+            <div
+              className="flex w-full items-center justify-between px-4 sm:px-8"
+              aria-label="Conversation depth"
+            >
+              <LiquidBlobMeter
+                mood={currentMood}
+                label="Need"
+                description="How genuinely important or needed this item is"
+                value={breakdown.realWorldNeed}
+                variant={0}
+              />
+              <LiquidBlobMeter
+                mood={currentMood}
+                label="Reason"
+                description="Giving yourself a clear, honest reason"
+                value={breakdown.clearReasoning}
+                variant={1}
+              />
+              <LiquidBlobMeter
+                mood={currentMood}
+                label="Clarity"
+                description="Intentional choice rather than impulse or FOMO"
+                value={breakdown.consciousChoice}
+                variant={2}
+              />
+              <LiquidBlobMeter
+                mood={currentMood}
+                label="Fit"
+                description="How well this fits your budget and priorities"
+                value={breakdown.goalAndBudgetFit}
+                variant={3}
+              />
+            </div>
+
+            {recalledMemories.length > 0 && (
+              <div className="flex flex-wrap items-center justify-center gap-3 pt-1 text-[11px] text-[#A7F3D0]/80">
+                {recalledMemories.map((match, idx) => (
+                  <span
+                    key={`${match.item}-${idx}`}
+                    className="inline-flex items-center gap-1.5"
+                  >
+                    <SparkMemoryIcon className="h-3 w-3 shrink-0 text-[#34D399]" />
+                    <span>Remembers “{match.item}”</span>
+                  </span>
+                ))}
+              </div>
+            )}
+          </div>
         </div>
       </div>
 

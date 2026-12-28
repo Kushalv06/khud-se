@@ -99,7 +99,7 @@ export function VoiceStudioSection({
   const [cloneLang, setCloneLang] = useState("en-IN");
   const [showAllLangs, setShowAllLangs] = useState(false);
   const [consentChecked, setConsentChecked] = useState(false);
-  const [countdown, setCountdown] = useState<number | null>(null);
+  const [isInitializingMic, setIsInitializingMic] = useState(false);
   const [isRecording, setIsRecording] = useState(false);
   const [recordingSeconds, setRecordingSeconds] = useState(0);
   const [recordedBlob, setRecordedBlob] = useState<Blob | null>(null);
@@ -125,7 +125,6 @@ export function VoiceStudioSection({
   const chunksRef = useRef<Int16Array[]>([]);
   const timerRef = useRef<number | null>(null);
   const autoStopRef = useRef<number | null>(null);
-  const cancelCountdownRef = useRef(false);
   const waveCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const previewAudioRef = useRef<HTMLAudioElement | null>(null);
 
@@ -228,7 +227,6 @@ export function VoiceStudioSection({
 
   useEffect(() => {
     return () => {
-      cancelCountdownRef.current = true;
       void cleanupRecordingGraph();
     };
   }, []);
@@ -268,7 +266,7 @@ export function VoiceStudioSection({
       onRequireAuth();
       return;
     }
-    if (isRecording || countdown !== null) {
+    if (isRecording || isInitializingMic) {
       return;
     }
 
@@ -277,13 +275,13 @@ export function VoiceStudioSection({
     const resumePromise = audioCtx.resume();
     const streamPromise = navigator.mediaDevices.getUserMedia({ audio: true });
 
+    setIsInitializingMic(true);
     setVoiceError(null);
     setVoiceNotice(null);
     setQualityReport(null);
     setRecordedBlob(null);
     setRecordingSeconds(0);
     chunksRef.current = [];
-    cancelCountdownRef.current = false;
     audioCtxRef.current = audioCtx;
 
     try {
@@ -293,17 +291,6 @@ export function VoiceStudioSection({
         audioCtx.audioWorklet.addModule("/pcm-processor.js"),
       ]);
       streamRef.current = stream;
-
-      for (const n of [3, 2, 1]) {
-        if (cancelCountdownRef.current) {
-          await cleanupRecordingGraph();
-          setCountdown(null);
-          return;
-        }
-        setCountdown(n);
-        await new Promise((resolve) => window.setTimeout(resolve, 750));
-      }
-      setCountdown(null);
 
       const sourceNode = audioCtx.createMediaStreamSource(stream);
       const analyser = audioCtx.createAnalyser();
@@ -328,6 +315,7 @@ export function VoiceStudioSection({
       workletNodeRef.current = workletNode;
       silentGainRef.current = silentGain;
 
+      setIsInitializingMic(false);
       setIsRecording(true);
       timerRef.current = window.setInterval(() => {
         setRecordingSeconds((s) => s + 1);
@@ -336,7 +324,7 @@ export function VoiceStudioSection({
         void handleStopRecording();
       }, 12_500);
     } catch (err) {
-      setCountdown(null);
+      setIsInitializingMic(false);
       await cleanupRecordingGraph();
       setVoiceError(`Could not access microphone: ${getErrorMessage(err)}`);
     }
@@ -411,7 +399,7 @@ export function VoiceStudioSection({
     setToneError(null);
     try {
       const res = await speakInVoice(token, {
-        text: "Hey future me, pause for ten seconds. Do you really need this today?",
+        text: "Hey, pause for ten seconds and think. Do you really need this right now?",
         languageCode: user.defaultLang || "en-IN",
       });
       const blob = base64ToBlob(res.audioBase64, res.mimeType || "audio/wav");
@@ -468,7 +456,7 @@ export function VoiceStudioSection({
                   <button
                     key={pill.code}
                     type="button"
-                    disabled={isRecording || countdown !== null}
+                    disabled={isRecording || isInitializingMic}
                     onClick={() => setCloneLang(pill.code)}
                     className={`rounded-full px-3 py-1 text-xs font-medium transition-all ${
                       selected
@@ -492,7 +480,7 @@ export function VoiceStudioSection({
             {showAllLangs && (
               <select
                 value={cloneLang}
-                disabled={isRecording || countdown !== null}
+                disabled={isRecording || isInitializingMic}
                 onChange={(e) => setCloneLang(e.target.value)}
                 className="w-full rounded-xl border border-[#E6E3DC] bg-[#F6F5F1] px-3 py-2 text-xs font-medium text-[#141517] focus:border-[#1B4D3E] focus:outline-none"
               >
@@ -542,14 +530,14 @@ export function VoiceStudioSection({
               {!isRecording ? (
                 <button
                   type="button"
-                  disabled={countdown !== null || voiceLoading}
+                  disabled={isInitializingMic || voiceLoading}
                   onClick={handleStartRecording}
                   className="inline-flex items-center gap-2 rounded-full bg-[#141517] px-5 py-2.5 text-sm font-medium text-[#FCFBF9] transition-colors hover:bg-[#1B4D3E] disabled:opacity-60"
                 >
                   <MicIcon className="h-4 w-4" />
                   <span>
-                    {countdown !== null
-                      ? `Starting in ${countdown}...`
+                    {isInitializingMic
+                      ? "Opening mic…"
                       : t.studio.startRecording}
                   </span>
                 </button>
@@ -566,8 +554,22 @@ export function VoiceStudioSection({
                 </button>
               )}
 
-              <span className="font-mono text-xs tabular-nums text-[#78716C]">
-                {countdown !== null ? `${countdown} · 2 · 1` : "3 · 2 · 1"}
+              <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[#78716C]">
+                {isRecording ? (
+                  <>
+                    <span
+                      className="h-2 w-2 rounded-full bg-[#10B981] animate-pulse"
+                      aria-hidden="true"
+                    />
+                    <span className="text-[#1B4D3E]">
+                      Recording live · Speak now
+                    </span>
+                  </>
+                ) : isInitializingMic ? (
+                  <span>Opening mic…</span>
+                ) : (
+                  <span>Starts instantly · 12s max</span>
+                )}
               </span>
             </div>
 

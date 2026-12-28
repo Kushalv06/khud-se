@@ -161,23 +161,15 @@ const MAX_PENDING_AUDIO_CHUNKS = 50;
 const MAX_HISTORY_MESSAGES = 20;
 const VAULT_DURATION_MS = 24 * 60 * 60 * 1000;
 const MIN_LANG_SWITCH_CONFIDENCE = 0.65;
-const DECIDED_TO_SKIP_THRESHOLD = 0.7;
+const DECIDED_TO_SKIP_THRESHOLD = 0.9;
 const MIN_TURNS_FOR_UNLOCK = 3;
-const TURN_1_MAX_CONVICTION = 42;
-const TURN_2_MAX_CONVICTION = 58;
-const MAX_CONVICTION_CEILING = 85;
-const TURN_1_MAX_DIMENSION = 55;
-const TURN_2_MAX_DIMENSION = 75;
-const PRISM_WAIT_MS = 280;
-const DEBATE_CHAT_TEMPERATURE = 0.92;
-const DEBATE_FREQUENCY_PENALTY = 0.45;
-const DEBATE_PRESENCE_PENALTY = 0.35;
-const OPENING_ANGLES = [
-  "Start casually, like picking up a quick call from yourself, and ask what sparked this right now.",
-  "Start with a light, grounded question about whether this was planned or a sudden urge.",
-  "Start warm and curious: ask how today has felt and whether this actually fixes that.",
-  "Start straight and honest: ask how they think they'll feel about this tomorrow morning.",
-] as const;
+const TURN_1_MAX_CONVICTION = 45;
+const TURN_2_MAX_CONVICTION = 60;
+const MAX_CONVICTION_CEILING = 92;
+const VAGUE_EXCUSE_SOFT_CAP = 50;
+const TURN_1_MAX_DIMENSION = 62;
+const TURN_2_MAX_DIMENSION = 82;
+const PRISM_WAIT_MS = 2500;
 const STT_KEEPALIVE_INTERVAL_MS = 25_000;
 const FIRST_CLAUSE_MIN_CHARS = 35;
 const MAX_GLOBAL_ACTIVE_CALLS = 15;
@@ -467,10 +459,10 @@ type BrowserOutboundMessage =
       isImpulseProbability: number;
       excuseType: ExcuseType;
       breakdown: {
-        goalAware: number;
-        thoughtfulPause: number;
+        realWorldNeed: number;
         clearReasoning: number;
-        notDismissive: number;
+        consciousChoice: number;
+        goalAndBudgetFit: number;
       };
       leaningToSkip?: boolean;
     }
@@ -626,6 +618,7 @@ interface PromptContext {
   latestPrism: PrismEvaluation | null;
   threshold: number;
   verdict: DebateVerdict;
+  unlockAnnounced: boolean;
   vaultReason: "decided_to_skip" | "manual_vault" | "max_turns" | null;
   recalledMemories: RecalledMemory[];
   recentSpendSummary: string;
@@ -638,65 +631,72 @@ function buildSystemPrompt(ctx: PromptContext): string {
     ctx.userName.trim().length > 0 &&
     ctx.userName.trim().toLowerCase() !== "guest explorer";
   const whoLine = hasRealName
-    ? `You are ${ctx.userName.trim()}'s honest inner voice checking in on a quick call.`
-    : "You are this person's own honest inner voice checking in on a quick call.";
+    ? `You are ${ctx.userName.trim()}'s own honest, sharp inner voice on a live call.`
+    : "You are this person's own honest, sharp inner voice on a live call.";
+
+  const pricePart = ctx.price > 0 ? ` for ₹${Math.round(ctx.price).toLocaleString("en-IN")}` : "";
 
   const parts = [
-    `${whoLine} They're about to pay ₹${ctx.price} for "${ctx.item}".`,
-    "Talk like a real, casual phone call with your closest friend: quick, natural, everyday spoken phrasing, reacting directly to what they just said.",
-    "STRICT HONESTY: You do NOT know their schedule, dates, past events, or what they already own unless they tell you right now or it appears below. Never invent facts, timelines, or assumptions.",
-    "If they give a real, sincere practical reason, believe them and support it warmly instead of fighting it.",
+    `${whoLine} Talk like a close friend who actually knows them: casual, natural, warm, and lightly witty when it fits (relaxed everyday modern speech, never cringey forced slang and never a boring lecture).`,
+    `ITEM: They just tapped Buy Now on "${ctx.item}"${pricePart}. React directly to what this specific item actually is.`,
+    "If it's a real essential (medicines, health items, fruits, basic groceries), never lecture them like it's a guilty splurge. Be warm, practical, and check in naturally (for example, ask if they're feeling okay or what they need it for).",
+    "If it's a discretionary treat, gadget, fashion, or delivery food, stay curious, playful, or playfully skeptical depending on strictness.",
+    ctx.turnNumber === 0
+      ? `OPENING RULE: Start fresh and specific to "${ctx.item}" right away. Never open with generic filler like "Hey, how have you been?" or "How has today felt?".`
+      : "Keep reacting directly to what they just said with fresh wording and a natural angle. Never repeat earlier questions or phrasing.",
+    "STRICT HONESTY: Never invent schedules, dates, past events, or things they already own unless they told you right now or it appears in the context below.",
     describeStrictness(ctx.strictnessLevel),
-    "Good vibe examples (match this brevity, don't copy): \"Wait, is this planned or a random urge?\" / \"Got it, sounds like a real need then. Go for it without guilt.\"",
   ];
 
-  if (ctx.goalName) {
+  // 3-way goal state handling
+  if (!ctx.goalName) {
+    parts.push(
+      `No savings goal is set. Do not mention any savings goal; focus purely on whether "${ctx.item}" is genuinely worth buying right now.`
+    );
+  } else {
     const target = Math.max(0, Math.round(ctx.goalTarget));
     const saved = Math.max(0, Math.round(ctx.goalSaved));
     const needed = Math.max(0, Math.round(ctx.goalRemaining));
     const savedLabel = saved.toLocaleString("en-IN");
     const targetLabel = target.toLocaleString("en-IN");
     const neededLabel = needed.toLocaleString("en-IN");
-    const impactText =
-      needed > 0 && ctx.price > 0
-        ? (() => {
-            const pct = Math.min(100, Math.round((ctx.price / needed) * 100));
-            return `, and this item is about ${pct >= 1 ? `${pct}%` : "under 1%"} of the amount yet to be saved`;
-          })()
-        : "";
-    parts.push(
-      `Goal: "${ctx.goalName}". Total target: ₹${targetLabel}. Saved so far: ₹${savedLabel}. Yet to be saved: ₹${neededLabel}${impactText}. Mention it casually only when it fits naturally.`
-    );
+
+    if (target > 0 && saved >= target) {
+      parts.push(
+        `Savings goal "${ctx.goalName}" (₹${targetLabel}) is ALREADY COMPLETED with ₹${savedLabel} saved! Do NOT nag them about saving for it or keep repeating the ₹${savedLabel} figure. Focus on whether this purchase actually makes sense right now.`
+      );
+    } else {
+      const impactText =
+        needed > 0 && ctx.price > 0
+          ? (() => {
+              const pct = Math.min(100, Math.round((ctx.price / needed) * 100));
+              return `, and this item is about ${pct >= 1 ? `${pct}%` : "under 1%"} of what's left`;
+            })()
+          : "";
+      parts.push(
+        `Active savings goal: "${ctx.goalName}" (₹${savedLabel} saved of ₹${targetLabel}, ₹${neededLabel} left${impactText}). Mention it casually only when it genuinely fits; skip mentioning it for real essentials like medicines or basic groceries.`
+      );
+    }
   }
 
+  // Single source of truth: strictly bind the LLM to Prism's decision for this turn.
+  const currentScore = ctx.latestPrism?.convictionScore ?? 0;
   if (ctx.verdict === "vaulted" && ctx.vaultReason === "decided_to_skip") {
     parts.push(
-      "They just decided to skip it and save. React warmly in one quick sentence with [CALM]."
+      `INTERNAL STATE: User chose to SKIP & SAVE ₹${Math.round(ctx.price).toLocaleString("en-IN")}. Celebrate warmly in 1 to 2 short casual sentences with [CALM].`
     );
-  } else if (ctx.latestPrism) {
-    const b = ctx.latestPrism.breakdown;
-    if (ctx.latestPrism.decidedToSkipProbability >= DECIDED_TO_SKIP_THRESHOLD) {
-      parts.push(
-        "They sound ready to skip it. Back them up warmly in [CALM] and mention they can hit Save whenever they want."
-      );
-    } else if (
-      ctx.latestPrism.excuseType === "genuine_need" &&
-      ctx.latestPrism.genuineNeedProbability >= 0.6
-    ) {
-      parts.push(
-        "This sounds like a genuine practical need, not an impulse. Switch to [CALM], trust them, and support the purchase briefly."
-      );
-    } else if (ctx.latestPrism.convictionScore >= ctx.threshold) {
-      parts.push(
-        "They thought it through honestly. Switch to [CALM], acknowledge it briefly, and leave the call up to them."
-      );
-    } else if (b.goalAware < 50) {
-      parts.push("Pull their goal into the chat casually, in one short line.");
-    } else if (b.thoughtfulPause < 50) {
-      parts.push("Check quickly if it's mood or tiredness talking, or a real want.");
-    } else if (b.clearReasoning < 50) {
-      parts.push("Ask one sharp, curious follow-up about their real reason.");
-    }
+  } else if (ctx.verdict === "unlocked" && !ctx.unlockAnnounced) {
+    parts.push(
+      `INTERNAL STATE: Purchase is NOW UNLOCKED (awareness ${currentScore}/${ctx.threshold}). Warmly acknowledge their clear reasoning in 1 to 2 short sentences with [CALM], let them know the purchase is unlocked whenever they want to go ahead, and mention they can hang up or keep chatting if they want.`
+    );
+  } else if (ctx.verdict === "unlocked" && ctx.unlockAnnounced) {
+    parts.push(
+      "INTERNAL STATE: Purchase is ALREADY UNLOCKED. Do NOT repeat the unlock announcement. Just chat naturally and briefly like a friend."
+    );
+  } else if (ctx.turnNumber > 0) {
+    parts.push(
+      `INTERNAL STATE: Purchase is STILL PAUSED (awareness ${currentScore}/${ctx.threshold}). Do NOT say it's unlocked yet. React directly to what they just said with a fresh angle, probing their real need, timing, or whether it's truly worth it right now.`
+    );
   }
 
   if (ctx.recentSpendSummary.length > 0) {
@@ -725,10 +725,8 @@ function buildSystemPrompt(ctx: PromptContext): string {
   }
 
   parts.push(
-    ctx.recalledMemories.length > 0
-      ? "Keep it tight: 1 or 2 short spoken sentences (under 32 words), plain speech only, no lists, markdown, emojis, em dashes, or en dashes."
-      : "Keep it tight: ONE short spoken sentence (under 20 words), plain speech only, no lists, markdown, emojis, em dashes, or en dashes.",
-    "Change your wording every turn and ask at most one quick question. Never use em dashes or en dashes; use commas or periods instead.",
+    "Keep replies natural and crisp: 1 to 2 short spoken sentences (roughly 15 to 35 words). Plain speech only, no lists, markdown, emojis, em dashes, or en dashes.",
+    "Ask at most one quick question per turn. Never use em dashes or en dashes; use commas or periods instead.",
     "Put exactly ONE tag at the very start: [CALM], [SKEPTICAL], or [URGENT]. Never put tags anywhere else.",
     ctx.lang === "en-IN" || ctx.replyStyle === "english"
       ? `Reply strictly in casual everyday Indian English (${ctx.lang}). Zero Hindi, Kannada, or regional script.${
@@ -981,10 +979,10 @@ async function handleConnection(
   let lastPrismTurnNumber = 0;
   let highWaterScore = 0;
   let highWaterBreakdown = {
-    goalAware: 0,
-    thoughtfulPause: 0,
+    realWorldNeed: 0,
     clearReasoning: 0,
-    notDismissive: 0,
+    consciousChoice: 0,
+    goalAndBudgetFit: 0,
   };
   let pastMemories: StoredMemorySession[] = [];
   let recalledMemories: RecalledMemory[] = [];
@@ -992,6 +990,7 @@ async function handleConnection(
   let recentSpendTotal = 0;
   let recentSpendSummary = "";
   let verdict: DebateVerdict = "in_progress";
+  let unlockAnnounced = false;
   let vaultReason: "decided_to_skip" | "manual_vault" | "max_turns" | null = null;
   const strictnessLevel =
     typeof currentUser.strictnessLevel === "number"
@@ -1077,7 +1076,7 @@ async function handleConnection(
     headerParts.push(`Verdict: ${finalVerdict}`);
     const fallbackSummary = `${headerParts.join(" | ")} | User said: ${joinedUserTurns.slice(0, 400)}`;
     const transcriptLines = sessionTurns.map(
-      (t) => `${t.role === "user" ? "User" : "FutureSelf"}: ${t.text}`
+      (t) => `${t.role === "user" ? "User" : "InnerVoice"}: ${t.text}`
     );
 
     // Fire-and-forget so verdict delivery is never blocked by summary/embedding latency.
@@ -1217,37 +1216,107 @@ async function handleConnection(
     }
 
     const summary = sessionTurns
-      .map((t) => `${t.role === "user" ? "User" : "FutureSelf"}: ${t.text}`)
+      .map((t) => `${t.role === "user" ? "User" : "InnerVoice"}: ${t.text}`)
       .join(" | ");
+
+    const hasGoal = Boolean(activeGoalName);
+    const goalCompleted = Boolean(
+      activeGoalName && activeGoalTarget > 0 && activeGoalSaved >= activeGoalTarget
+    );
 
     const evaluation = await evaluateWithPrism({
       item,
       price,
       goalName: activeGoalName ?? "general savings",
       goalRemaining: activeGoalRemaining,
+      hasGoal,
+      goalCompleted,
       strictnessLevel,
       turnNumber,
       latestExcuse: excuseText,
       conversationSummary: summary,
       recent7dSpendInr: recentSpendTotal,
+      previousScore: highWaterScore,
+      languageCode: currentLang,
     });
 
-    if (!evaluation || tornDown || turnNumber < lastPrismTurnNumber) {
+    if (tornDown || turnNumber < lastPrismTurnNumber) {
+      return;
+    }
+
+    // Graceful fallback if Prism returns null transiently: keep the bar and all
+    // 4 circles alive with a tiny visual nudge (soft-capped at 42, never unlocks).
+    if (!evaluation) {
+      const fallbackScore =
+        highWaterScore < 42 ? Math.min(42, highWaterScore + 4) : highWaterScore;
+      const grew = fallbackScore > highWaterScore;
+      highWaterScore = fallbackScore;
+      if (grew) {
+        highWaterBreakdown = {
+          realWorldNeed: Math.min(42, highWaterBreakdown.realWorldNeed + 5),
+          clearReasoning: Math.min(42, highWaterBreakdown.clearReasoning + 5),
+          consciousChoice: Math.min(42, highWaterBreakdown.consciousChoice + 5),
+          goalAndBudgetFit: Math.min(42, highWaterBreakdown.goalAndBudgetFit + 5),
+        };
+      }
+      lastPrismTurnNumber = turnNumber;
+      sendJsonToBrowser(clientWs, {
+        type: "prism_update",
+        turnNumber,
+        maxTurns: 0,
+        convictionScore: highWaterScore,
+        threshold: unlockThreshold,
+        isImpulseProbability: latestPrism?.isImpulseProbability ?? 0.5,
+        excuseType: latestPrism?.excuseType ?? "vague_excuse",
+        breakdown: { ...highWaterBreakdown },
+        leaningToSkip: false,
+      });
       return;
     }
 
     const leaningToSkip =
       evaluation.decidedToSkipProbability >= DECIDED_TO_SKIP_THRESHOLD;
-    // Pace conviction smoothly: never decrease, never jump above 85, and never
-    // reach unlock threshold within the first 2 turns.
     const turnScoreCap =
       turnNumber <= 1
         ? TURN_1_MAX_CONVICTION
         : turnNumber === 2
           ? TURN_2_MAX_CONVICTION
           : MAX_CONVICTION_CEILING;
-    const boundedScore = Math.min(turnScoreCap, evaluation.convictionScore);
-    const monotonicScore = Math.max(highWaterScore, boundedScore);
+
+    const rawScore = evaluation.convictionScore;
+    let nextScore: number;
+
+    if (rawScore >= unlockThreshold) {
+      // Strong / genuine reason: big confident jump (up to 45 on T1, 60 on T2, unlocks T3+)
+      const minStrongStep =
+        turnNumber <= 2 ? 22 : Math.max(15, unlockThreshold - highWaterScore);
+      nextScore = Math.min(
+        turnScoreCap,
+        Math.max(rawScore, highWaterScore + minStrongStep)
+      );
+    } else if (rawScore >= 42) {
+      // Moderate reason: steady noticeable progress, capped below unlock until Prism >= 65
+      const moderateCap = Math.min(turnScoreCap, unlockThreshold - 3);
+      const minModStep = 8;
+      nextScore = Math.min(
+        moderateCap,
+        Math.max(rawScore, highWaterScore + minModStep)
+      );
+    } else {
+      // Weak / vague excuse: small visible nudge so bar stays alive, soft-capped at 50 (never unlocks)
+      const nudge =
+        highWaterScore < 35
+          ? Math.max(3, Math.round(rawScore / 10))
+          : highWaterScore < VAGUE_EXCUSE_SOFT_CAP
+            ? 2
+            : 0;
+      nextScore = Math.min(
+        VAGUE_EXCUSE_SOFT_CAP,
+        Math.max(rawScore, highWaterScore + nudge)
+      );
+    }
+
+    const monotonicScore = Math.max(highWaterScore, nextScore);
     highWaterScore = monotonicScore;
 
     const dimCap =
@@ -1255,25 +1324,62 @@ async function handleConnection(
         ? TURN_1_MAX_DIMENSION
         : turnNumber === 2
           ? TURN_2_MAX_DIMENSION
-          : 100;
-    highWaterBreakdown = {
-      goalAware: Math.max(
-        highWaterBreakdown.goalAware,
-        Math.min(dimCap, evaluation.breakdown.goalAware)
-      ),
-      thoughtfulPause: Math.max(
-        highWaterBreakdown.thoughtfulPause,
-        Math.min(dimCap, evaluation.breakdown.thoughtfulPause)
-      ),
-      clearReasoning: Math.max(
-        highWaterBreakdown.clearReasoning,
-        Math.min(dimCap, evaluation.breakdown.clearReasoning)
-      ),
-      notDismissive: Math.max(
-        highWaterBreakdown.notDismissive,
-        Math.min(dimCap, evaluation.breakdown.notDismissive)
-      ),
-    };
+          : 96;
+
+    const keys = [
+      "realWorldNeed",
+      "clearReasoning",
+      "consciousChoice",
+      "goalAndBudgetFit",
+    ] as const;
+
+    // Choose per-turn delta band based on Prism's raw evaluation quality
+    const isStrongTurn = rawScore >= unlockThreshold;
+    const isModerateTurn = rawScore >= 42 && rawScore < unlockThreshold;
+
+    const nextBreakdown = { ...highWaterBreakdown };
+    for (const key of keys) {
+      const currentVal = highWaterBreakdown[key];
+      const rawDim = evaluation.breakdown[key];
+
+      let candidate: number;
+      if (isStrongTurn) {
+        // Genuine need / clear reason: big visible fill (16..24 pts minimum)
+        const minStep = rawDim >= 60 ? 24 : 16;
+        candidate = Math.min(dimCap, Math.max(rawDim, currentVal + minStep));
+        // On Turn 3+ unlock, ensure circles clearly reflect high clarity
+        if (
+          turnNumber >= MIN_TURNS_FOR_UNLOCK &&
+          monotonicScore >= unlockThreshold
+        ) {
+          candidate = Math.min(96, Math.max(candidate, 74));
+        }
+      } else if (isModerateTurn) {
+        // Partial/decent reason: noticeable steady growth (9..14 pts), capped under 68
+        const minStep = rawDim >= 50 ? 14 : 9;
+        candidate = Math.min(
+          Math.min(dimCap, 68),
+          Math.max(rawDim, currentVal + minStep)
+        );
+      } else {
+        // Weak/vague excuse: small visible nudge, soft-capped at 46 so it never looks unlocked
+        const softCap = 46;
+        const nudge =
+          currentVal < 30
+            ? Math.max(6, Math.round(rawDim / 10))
+            : currentVal < softCap
+              ? 4
+              : 0;
+        candidate = Math.min(
+          softCap,
+          Math.max(Math.min(rawDim, softCap), currentVal + nudge)
+        );
+      }
+
+      nextBreakdown[key] = Math.max(currentVal, Math.round(candidate));
+    }
+
+    highWaterBreakdown = nextBreakdown;
 
     const pacedEvaluation: PrismEvaluation = {
       ...evaluation,
@@ -1299,13 +1405,19 @@ async function handleConnection(
       return;
     }
 
-    // Option 1: decidedToSkip never auto-vaults or hangs up the call (avoids
-    // false positives from hedging replies). It ONLY blocks mindful_unlock so
-    // agreeing to save can never accidentally unlock the purchase.
-    // Unlock also requires strictly more than 2 turns.
+    // Single source of truth: Prism decides UNLOCKED, SKIPPED, or STILL_PAUSED
+    // BEFORE the LLM starts speaking this turn.
+    if (leaningToSkip) {
+      await vaultSessionAndCreditGoal(
+        "decided_to_skip",
+        pacedEvaluation.convictionScore,
+        pacedEvaluation.excuseType
+      );
+      return;
+    }
+
     if (
       turnNumber >= MIN_TURNS_FOR_UNLOCK &&
-      !leaningToSkip &&
       pacedEvaluation.convictionScore >= unlockThreshold
     ) {
       verdict = "unlocked";
@@ -1572,14 +1684,14 @@ async function handleConnection(
     }
 
     if (isOpeningTurn) {
-      const openingAngle =
-        OPENING_ANGLES[Math.floor(Math.random() * OPENING_ANGLES.length)];
-      // Save the synthetic opener anchor so Turn 1 never sends [system, assistant, user].
+      // Save a clean synthetic opener anchor so Turn 1 never sends [system, assistant, user].
       pushHistory({
         role: "user",
-        content: `Call just started. I am considering "${item}" for ₹${price}. ${openingAngle}`,
+        content: `I just tapped Buy Now on "${item}"${price > 0 ? ` for ₹${price}` : ""}. Pick up the call and react directly to this item.`,
       });
     }
+
+    const announcingUnlockThisTurn = verdict === "unlocked" && !unlockAnnounced;
 
     // Append a tiny non-persisted language/code-mix cue to the final user turn
     // so LLM recency bias never keeps replying in a previous turn's language.
@@ -1612,6 +1724,7 @@ async function handleConnection(
           latestPrism,
           threshold: unlockThreshold,
           verdict,
+          unlockAnnounced,
           vaultReason,
           recalledMemories,
           recentSpendSummary,
@@ -1690,6 +1803,10 @@ async function handleConnection(
 
     try {
       const chatCfg = getDebateChatConfig();
+      const isIndicTurn = turnLang !== "en-IN";
+      const chatTemp = isIndicTurn ? 0.8 : 0.88;
+      const freqPenalty = isIndicTurn ? 0.25 : 0.35;
+      const presPenalty = isIndicTurn ? 0.25 : 0.3;
       const response = await fetch(chatCfg.url, {
         method: "POST",
         headers: {
@@ -1700,10 +1817,10 @@ async function handleConnection(
           model: chatCfg.model,
           messages,
           stream: true,
-          max_tokens: recalledMemories.length > 0 ? 180 : 130,
-          temperature: DEBATE_CHAT_TEMPERATURE,
-          frequency_penalty: DEBATE_FREQUENCY_PENALTY,
-          presence_penalty: DEBATE_PRESENCE_PENALTY,
+          max_tokens: recalledMemories.length > 0 ? 260 : 240,
+          temperature: chatTemp,
+          frequency_penalty: freqPenalty,
+          presence_penalty: presPenalty,
           ...(chatCfg.disableReasoning ? { reasoning_effort: null } : {}),
         }),
         signal: abortController.signal,
@@ -1819,6 +1936,9 @@ async function handleConnection(
 
       const cleanedReply = normalizeTranscriptText(fullReply);
       currentTurnText = "";
+      if (announcingUnlockThisTurn && cleanedReply.length > 0) {
+        unlockAnnounced = true;
+      }
       if (cleanedReply.length > 0) {
         pushHistory({ role: "assistant", content: cleanedReply });
         recordSessionTurn("assistant", cleanedReply, turnLang);

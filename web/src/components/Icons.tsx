@@ -119,17 +119,11 @@ export function PhoneOffIcon({ className = "h-5 w-5" }: IconProps) {
   return (
     <svg
       viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.8"
-      strokeLinecap="round"
-      strokeLinejoin="round"
+      fill="currentColor"
       className={className}
       aria-hidden="true"
     >
-      <path d="M10.68 13.31a16 16 0 0 0 3.41 2.6l1.27-1.27a2 2 0 0 1 2.11-.45c.91.34 1.85.58 2.81.7A2 2 0 0 1 22 16.92v3a2 2 0 0 1-2.18 2 19.8 19.8 0 0 1-8.63-3.07" />
-      <path d="M6.22 6.22A19.8 19.8 0 0 0 2.12 4.18 2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72c.12.96.36 1.9.7 2.81a2 2 0 0 1-.45 2.11L8.09 9.91" />
-      <path d="m2 2 20 20" />
+      <path d="M2.3 12.4C5.2 9.2 8.4 7.8 12 7.8c3.6 0 6.8 1.4 9.7 4.6.4.4.4 1.1 0 1.5L19.6 16c-.4.4-1 .4-1.4 0l-2.4-2.2c-.3-.3-.4-.7-.4-1.1v-1.3c-1.1-.4-2.2-.6-3.4-.6s-2.3.2-3.4.6v1.3c0 .4-.1.8-.4 1.1L5.8 16c-.4.4-1 .4-1.4 0l-2.1-2.1c-.4-.4-.4-1.1 0-1.5Z" />
     </svg>
   );
 }

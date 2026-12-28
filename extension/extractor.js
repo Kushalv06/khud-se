@@ -2,15 +2,26 @@
   if (window.__khudseExtractor) return;
 
   const CHECKOUT_INTENT_RE =
-    /\b(buy now|buy at\s*(?:₹|rs\.?|inr)|buy with|place order|place your order|proceed to buy|proceed to pay|proceed to checkout|continue to pay|continue to payment|continue to checkout|click to pay|tap to pay|slide to pay|pay now|pay using|make payment|complete order|complete purchase|confirm order|checkout|order now|pay\s*(?:₹|rs\.?|inr))\b/i;
+    /\b(buy now|buy at\s*(?:₹|rs\.?|inr)|buy with|place order|place your order|proceed to buy|proceed to pay|proceed to checkout|continue to buy|continue to pay|continue to payment|continue to checkout|click to pay|tap to pay|slide to pay|pay now|pay using|pay with|make payment|complete order|complete purchase|confirm order|checkout|order now|pay\s*(?:₹|rs\.?|inr))\b/i;
 
   const ANCHORED_CHECKOUT_RE =
-    /^\s*(buy now|buy at\s*(?:₹|rs\.?|inr)|buy with|place order|place your order|proceed to buy|proceed to pay|proceed to checkout|continue to pay|continue to payment|continue to checkout|click to pay|tap to pay|slide to pay|pay now|pay using|make payment|complete order|complete purchase|confirm order|checkout|order now|pay\s*(?:₹|rs\.?|inr))\b/i;
+    /^\s*(buy now|buy at\s*(?:₹|rs\.?|inr)|buy with|place order|place your order|proceed to buy|proceed to pay|proceed to checkout|continue to buy|continue to pay|continue to payment|continue to checkout|click to pay|tap to pay|slide to pay|pay now|pay using|pay with|make payment|complete order|complete purchase|confirm order|checkout|order now|pay\s*(?:₹|rs\.?|inr))\b/i;
 
   const DIGIT_REEL_RE = /^(?:0\s*1\s*2\s*3\s*4\s*5\s*6\s*7\s*8\s*9[\s,]*)+$/;
 
   const GENERIC_ITEM_TITLE_RE =
     /^(shopping cart|my cart|cart|my bag|bag|checkout|view cart|order summary|basket|place order)$/i;
+
+  const ACCESSIBILITY_BOILERPLATE_RE =
+    /\b(keyboard shortcut|product summary presents|skip to main|skip to content|shift\s*\+\s*(?:alt|opt)|add to your order)\b/i;
+
+  const OFFSCREEN_CLASS_NAMES = [
+    "a-offscreen",
+    "aok-offscreen",
+    "sr-only",
+    "visually-hidden",
+    "screen-reader-text",
+  ];
 
   const SHARED_ROW_CART_RE = /\b(add to cart|add to bag)\b/i;
   const SHARED_ROW_BUY_RE = /\bbuy now\b/i;
@@ -21,7 +32,10 @@
   const INR_AMOUNT_RE = /(?:₹|rs\.?|inr)\s*([0-9][0-9,]*(?:\.[0-9]{1,2})?)/gi;
 
   const SKIP_SELF_PRICE_RE =
-    /\b(mrp|you save|saved|save\s*(?:₹|rs\.?|inr)|cashback|emi|\/mo|per month|free delivery|orders above)\b/i;
+    /\b(mrp|you save|saved|save\s*(?:₹|rs\.?|inr)|cashback|emi|\/mo|per month|free delivery|orders above|bank offer|on exchange|exchange bonus|up to\s*(?:₹|rs\.?|inr)|instant discount|voucher|coupon)\b/i;
+
+  const PROMO_ROW_PENALTY_RE =
+    /\b(bank offer|on exchange|exchange up to|cashback|emi|\/mo|per month|coupon|voucher|instant discount|up to\s*(?:₹|rs\.?|inr))\b/i;
 
   const SKIP_PRICE_TEXT_RE =
     /\b(mrp|you save|saved|save\s*(?:₹|rs\.?|inr)|discount|off\b|cashback|emi|coupon|original price|was\s*(?:₹|rs\.?|inr)|free delivery above|orders above)\b/i;
@@ -64,7 +78,11 @@
 
   function isGenericItemTitle(text) {
     const cleaned = cleanText(text);
-    return !cleaned || GENERIC_ITEM_TITLE_RE.test(cleaned);
+    return (
+      !cleaned ||
+      GENERIC_ITEM_TITLE_RE.test(cleaned) ||
+      ACCESSIBILITY_BOILERPLATE_RE.test(cleaned)
+    );
   }
 
   function hasButtonMetaAttrs(el) {
@@ -113,15 +131,54 @@
     return false;
   }
 
-  function isVisibleElement(el) {
+  function isVisibleElement(el, opts) {
     if (!el || el.nodeType !== 1) return false;
+    const checkAriaHidden = Boolean(opts && opts.checkAriaHidden);
     try {
       const style = window.getComputedStyle(el);
-      if (style.display === "none" || style.visibility === "hidden" || style.opacity === "0") {
+      if (
+        style.display === "none" ||
+        style.visibility === "hidden" ||
+        style.opacity === "0" ||
+        style.clip === "rect(0px, 0px, 0px, 0px)"
+      ) {
         return false;
       }
       const rect = el.getBoundingClientRect();
-      return rect.width > 0 && rect.height > 0;
+      if (rect.width <= 1 || rect.height <= 1) return false;
+
+      let node = el;
+      for (let depth = 0; depth < 5 && node && node !== document.body; depth += 1) {
+        if (checkAriaHidden && node.getAttribute("aria-hidden") === "true") {
+          return false;
+        }
+        if (node.id === "pqv-hidden-ingress" || node.id === "pqv-ingress") {
+          return false;
+        }
+        if (node.classList) {
+          for (const cls of OFFSCREEN_CLASS_NAMES) {
+            if (node.classList.contains(cls)) return false;
+          }
+        }
+        const aStyle = node === el ? style : window.getComputedStyle(node);
+        if (
+          aStyle.display === "none" ||
+          aStyle.visibility === "hidden" ||
+          aStyle.opacity === "0" ||
+          aStyle.clip === "rect(0px, 0px, 0px, 0px)"
+        ) {
+          return false;
+        }
+        if (
+          aStyle.display !== "contents" &&
+          (aStyle.overflow === "hidden" || aStyle.overflow === "clip")
+        ) {
+          const aRect = node === el ? rect : node.getBoundingClientRect();
+          if (aRect.width <= 2 || aRect.height <= 2) return false;
+        }
+        node = node.parentElement;
+      }
+      return true;
     } catch {
       return false;
     }
@@ -184,7 +241,13 @@
         const before = raw.slice(Math.max(0, m.index - 12), m.index);
         if (/[-\u2212]\s*$/.test(before)) continue;
 
-        const score = scoreLabelContext(rowContext);
+        let score = scoreLabelContext(rowContext);
+        if (
+          PROMO_ROW_PENALTY_RE.test(rowContext) &&
+          !HIGH_PRIORITY_LABEL_RE.test(rowContext)
+        ) {
+          score -= 45;
+        }
         let fontSizeBoost = 0;
         try {
           const fs = parseFloat(window.getComputedStyle(el).fontSize || "0");
@@ -329,7 +392,16 @@
     if (!cleaned) {
       return `Order on ${hostname}`;
     }
-    return cleaned.length > 90 ? `${cleaned.slice(0, 87).trim()}...` : cleaned;
+    if (cleaned.length > 90) {
+      if (cleaned.includes(" | ")) {
+        const firstSeg = cleaned.split(" | ")[0].trim();
+        if (firstSeg.length >= 12 && firstSeg.length <= 90) {
+          return firstSeg;
+        }
+      }
+      return `${cleaned.slice(0, 87).trim()}...`;
+    }
+    return cleaned;
   }
 
   function extractItemFromCartContainer(buttonEl, hostname) {
@@ -457,7 +529,9 @@
     if (el.closest("#khudse-ext-host")) return null;
 
     // 1. Standard semantic button / link / role="button"
-    const semantic = el.closest("button, a, input[type='submit'], [role='button']");
+    const semantic = el.closest(
+      "button, a, input[type='submit'], input[type='button'], [role='button']"
+    );
     if (semantic && !semantic.closest("#khudse-ext-host")) {
       if (!semantic.disabled && semantic.getAttribute("aria-disabled") !== "true") {
         const text = getCleanButtonLabel(semantic);
@@ -599,21 +673,26 @@
       }
     }
 
-    // Signal B: Walk up up to 8 parent containers with semantic total ranking
+    // Signal B: Walk up up to 8 parent containers with semantic total ranking.
+    // Accept immediately only on high-confidence total rows (e.g. cart/checkout).
+    let domRes = null;
     if (price === 0) {
       let cur = buttonEl.parentElement;
       for (let depth = 0; depth < 8 && cur; depth += 1) {
         const res = extractPriceFromContainer(cur);
         if (res && res.price > 0) {
-          price = res.price;
-          priceConfidence = res.highConfidence ? "high" : "medium";
+          domRes = res;
+          if (res.highConfidence) {
+            price = res.price;
+            priceConfidence = "high";
+          }
           break;
         }
         cur = cur.parentElement;
       }
     }
 
-    // Signal C: Structured Data (JSON-LD Product)
+    // Signal C: Structured Data (JSON-LD Product) — exact price on product pages
     if (price === 0) {
       const ldPrice = extractPriceFromJsonLd(jsonLdProducts);
       if (ldPrice !== null) {
@@ -629,6 +708,12 @@
         price = metaPrice;
         priceConfidence = "medium";
       }
+    }
+
+    // Fallback to medium-confidence Signal B DOM container result
+    if (price === 0 && domRes && domRes.price > 0) {
+      price = domRes.price;
+      priceConfidence = "medium";
     }
 
     // Signal E: Visible top-viewport price fallback
@@ -661,18 +746,58 @@
       if (cartItem && !isGenericItemTitle(cartItem)) itemName = cartItem;
     }
 
-    // Signal C: Visible H1
+    // Signal B2: Explicit product title selectors on product pages (before generic H1 scan)
+    if (!itemName && !CART_URL_RE.test(urlStr)) {
+      const explicitTitleEls = document.querySelectorAll(
+        '#productTitle, #titleSection h1#title, #ebooksProductTitle, [data-testid="product-title"]'
+      );
+      for (const el of explicitTitleEls) {
+        if (!isVisibleElement(el, { checkAriaHidden: true })) continue;
+        const text = cleanText(el.innerText || el.textContent);
+        if (text.length >= 3 && text.length <= 350 && !isGenericItemTitle(text)) {
+          itemName = text;
+          break;
+        }
+      }
+    }
+
+    // Signal C: Best-candidate visible H1 scorer
     if (!itemName) {
       const h1s = document.querySelectorAll("h1");
       const hostRoot = hostname.split(".")[0].toLowerCase();
+      let bestHeading = null;
       for (const h1 of h1s) {
-        if (!isVisibleElement(h1)) continue;
-        const text = cleanText(h1.textContent);
-        if (text.length < 3 || text.length > 90) continue;
+        if (!isVisibleElement(h1, { checkAriaHidden: true })) continue;
+        if (h1.closest("#khudse-ext-host, #pqv-hidden-ingress")) continue;
+        const text = cleanText(h1.innerText || h1.textContent);
+        if (text.length < 3 || text.length > 350) continue;
         if (text.toLowerCase() === hostRoot) continue;
         if (isGenericItemTitle(text)) continue;
-        itemName = text;
-        break;
+
+        let score = 14;
+        try {
+          const fs = parseFloat(window.getComputedStyle(h1).fontSize || "14");
+          if (Number.isFinite(fs)) score = fs;
+        } catch {
+          score = 14;
+        }
+        if (h1.id === "title" || h1.closest("#titleSection")) {
+          score += 20;
+        }
+        try {
+          const rect = h1.getBoundingClientRect();
+          if (rect.top >= 0 && rect.top <= 650) {
+            score += 10;
+          }
+        } catch {
+          // Ignore rect lookup failure.
+        }
+        if (!bestHeading || score > bestHeading.score) {
+          bestHeading = { text, score };
+        }
+      }
+      if (bestHeading) {
+        itemName = bestHeading.text;
       }
     }
 

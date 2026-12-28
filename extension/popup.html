@@ -14,7 +14,7 @@
         background: #f6f5f1;
         color: #141517;
         font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-        padding: 16px;
+        padding: 15px;
       }
       .row {
         display: flex;
@@ -26,6 +26,7 @@
         display: flex;
         align-items: center;
         gap: 9px;
+        min-width: 0;
       }
       .logo {
         width: 28px;
@@ -36,34 +37,93 @@
         display: flex;
         align-items: center;
         justify-content: center;
+        flex-shrink: 0;
       }
       .title {
         font-size: 15px;
         font-weight: 700;
         letter-spacing: -0.01em;
+        line-height: 1.15;
       }
       .sub {
         font-size: 11px;
         color: #78716c;
+        line-height: 1.25;
       }
       .card {
-        margin-top: 14px;
+        margin-top: 11px;
         background: #fcfbf9;
         border: 1px solid #e6e3dc;
         border-radius: 14px;
-        padding: 12px;
+        padding: 11px 12px;
       }
       .label {
         font-size: 11px;
         font-weight: 600;
         color: #57534e;
-        margin-bottom: 4px;
+        margin-bottom: 6px;
       }
-      .host {
-        font-size: 13px;
+      .voice-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+      }
+      .voice-info {
+        display: flex;
+        align-items: center;
+        gap: 7px;
+        min-width: 0;
+      }
+      .status-dot {
+        width: 7px;
+        height: 7px;
+        border-radius: 999px;
+        background: #a8a29e;
+        flex-shrink: 0;
+      }
+      .status-dot.active {
+        background: #1b4d3e;
+      }
+      .voice-text {
+        font-size: 12px;
         font-weight: 600;
         color: #141517;
-        max-width: 170px;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .inline-link {
+        font-size: 11px;
+        font-weight: 600;
+        color: #1b4d3e;
+        text-decoration: none;
+        white-space: nowrap;
+        flex-shrink: 0;
+      }
+      .inline-link:hover {
+        text-decoration: underline;
+        text-underline-offset: 2px;
+      }
+      .divider {
+        height: 1px;
+        background: #ece9e1;
+        margin: 9px 0;
+      }
+      .impact {
+        font-size: 11.5px;
+        color: #57534e;
+        font-variant-numeric: tabular-nums;
+      }
+      .impact strong {
+        color: #141517;
+        font-weight: 600;
+      }
+      .host {
+        font-size: 12.5px;
+        font-weight: 600;
+        color: #141517;
+        max-width: 175px;
         overflow: hidden;
         text-overflow: ellipsis;
         white-space: nowrap;
@@ -112,12 +172,11 @@
       }
       .seg {
         display: grid;
-        grid-template-columns: 1fr 1fr;
-        gap: 4px;
+        grid-template-columns: repeat(4, 1fr);
+        gap: 3px;
         background: #efece5;
         border-radius: 999px;
         padding: 3px;
-        margin-top: 8px;
       }
       .seg button {
         border: none;
@@ -125,15 +184,76 @@
         color: #57534e;
         font-size: 11px;
         font-weight: 600;
-        padding: 6px 8px;
+        padding: 6px 4px;
         border-radius: 999px;
         cursor: pointer;
-        transition: all 150ms ease;
+        font-variant-numeric: tabular-nums;
+        transition: background-color 150ms ease, color 150ms ease;
       }
       .seg button.active {
         background: #fcfbf9;
         color: #141517;
         box-shadow: 0 1px 3px rgba(20, 21, 23, 0.12);
+      }
+      .custom-min-row {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        margin-top: 8px;
+      }
+      .custom-min-row input {
+        flex: 1;
+        min-width: 0;
+        border: 1px solid #e6e3dc;
+        background: #f6f5f1;
+        color: #141517;
+        border-radius: 10px;
+        padding: 6px 9px;
+        font-size: 11.5px;
+        font-variant-numeric: tabular-nums;
+        outline: none;
+        transition: border-color 150ms ease;
+      }
+      .custom-min-row input:focus {
+        border-color: #1b4d3e;
+      }
+      .custom-min-row input::placeholder {
+        color: #9c958b;
+      }
+      .custom-min-row button {
+        border: none;
+        border-radius: 10px;
+        background: #1b4d3e;
+        color: #fcfbf9;
+        font-size: 11px;
+        font-weight: 600;
+        padding: 6.5px 12px;
+        cursor: pointer;
+        flex-shrink: 0;
+        transition: background-color 150ms ease;
+      }
+      .custom-min-row button:hover {
+        background: #143b2f;
+      }
+      .snooze-btn {
+        width: 100%;
+        border: 1px solid #e6e3dc;
+        background: #f6f5f1;
+        color: #141517;
+        font-size: 12px;
+        font-weight: 600;
+        padding: 8px 12px;
+        border-radius: 10px;
+        cursor: pointer;
+        transition: background-color 150ms ease, border-color 150ms ease;
+      }
+      .snooze-btn:hover {
+        background: #efece5;
+      }
+      .snooze-btn.active {
+        background: #e8f3ee;
+        border-color: rgba(27, 77, 62, 0.28);
+        color: #143b2f;
       }
       .footer-link {
         display: block;
@@ -175,7 +295,48 @@
     </div>
 
     <div class="card">
-      <div class="label">Current site</div>
+      <div class="voice-row">
+        <div class="voice-info">
+          <span class="status-dot" id="voice-dot"></span>
+          <span class="voice-text" id="voice-label">Default Voice (Guest)</span>
+        </div>
+        <a
+          href="https://khud-se.vercel.app"
+          target="_blank"
+          rel="noreferrer"
+          class="inline-link"
+          id="clone-link"
+        >
+          Clone voice
+        </a>
+      </div>
+      <div class="divider"></div>
+      <div class="impact" id="impact-text">Ready for your first pause</div>
+    </div>
+
+    <div class="card">
+      <div class="label" id="threshold-label">Only pause above</div>
+      <div class="seg" id="threshold-group">
+        <button type="button" data-min="0">All</button>
+        <button type="button" data-min="500">₹500</button>
+        <button type="button" data-min="1000">₹1k</button>
+        <button type="button" data-min="2500">₹2.5k</button>
+      </div>
+      <div class="custom-min-row">
+        <input
+          type="number"
+          id="custom-min-input"
+          min="0"
+          max="500000"
+          step="10"
+          placeholder="Custom ₹ (e.g. 100)"
+          aria-label="Custom minimum pause amount in rupees"
+        />
+        <button type="button" id="custom-min-apply">Set</button>
+      </div>
+    </div>
+
+    <div class="card">
       <div class="row">
         <div>
           <div class="host" id="site-host">Loading...</div>
@@ -186,21 +347,22 @@
           <span class="slider"></span>
         </label>
       </div>
+      <div class="divider"></div>
+      <button type="button" class="snooze-btn" id="snooze-btn">
+        Snooze for 1 hour
+      </button>
     </div>
 
-    <div class="card">
-      <div class="label">Call target</div>
-      <div class="seg">
-        <button type="button" id="url-prod">Production</button>
-        <button type="button" id="url-local">Local Dev</button>
-      </div>
-    </div>
-
-    <a href="https://khud-se.vercel.app" target="_blank" rel="noreferrer" class="footer-link" id="open-dashboard">
+    <a
+      href="https://khud-se.vercel.app"
+      target="_blank"
+      rel="noreferrer"
+      class="footer-link"
+      id="open-dashboard"
+    >
       Open KhudSe Dashboard
     </a>
 
     <script src="popup.js"></script>
   </body>
 </html>
-

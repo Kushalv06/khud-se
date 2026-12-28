@@ -385,11 +385,11 @@ export function LiquidBlobMeter({
   const gradId = `blob-grad-${uid}`;
   const path = BLOB_SHAPES[variant];
   const palette = MOOD_BLOB_COLORS[mood];
-  const clamped = Math.max(0, Math.min(100, value));
-  // Map 0..100 into liquid fill rising smoothly from bottom (y=37) to top (y=2)
-  const liquidTopY = 37 - (clamped / 100) * 35;
+  const clamped = Number.isFinite(value) ? Math.max(0, Math.min(100, value)) : 0;
+  // 0% stays empty (y=38); any fill >= 1% rises visibly from y=31 up to y=2
+  const liquidTopY = clamped <= 0 ? 38 : 31 - ((clamped - 1) / 99) * 29;
   const isStrong = clamped >= 70;
-  const isStarted = clamped >= 12;
+  const isStarted = clamped >= 1;
 
   return (
     <div
@@ -433,10 +433,10 @@ export function LiquidBlobMeter({
               <path
                 d="M0 1.5 Q10 -1.2 20 1.5 T40 1.5 L40 44 L0 44 Z"
                 fill={`url(#${gradId})`}
-                opacity={isStarted ? 0.96 : 0.4}
+                opacity={isStarted ? 0.94 : 0}
               />
               {/* Delicate bright shimmer along the liquid crest */}
-              {clamped > 6 && clamped < 98 && (
+              {clamped >= 1 && clamped < 98 && (
                 <path
                   d="M2 1.8 Q12 -0.6 22 1.8 T38 1.8"
                   fill="none"

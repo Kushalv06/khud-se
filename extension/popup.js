@@ -1,29 +1,67 @@
 const PROD_URL = "https://khud-se.vercel.app";
-const LOCAL_URL = "http://localhost:5173";
+const SNOOZE_DURATION_MS = 60 * 60 * 1000;
 
 const DEFAULT_SETTINGS = {
   enabled: true,
   whitelist: [],
-  appUrl: PROD_URL,
+  minPrice: 0,
+  snoozeUntil: 0,
 };
 
 const globalToggle = document.getElementById("global-toggle");
 const statusText = document.getElementById("status-text");
+const voiceDot = document.getElementById("voice-dot");
+const voiceLabel = document.getElementById("voice-label");
+const cloneLink = document.getElementById("clone-link");
+const impactText = document.getElementById("impact-text");
+const thresholdLabel = document.getElementById("threshold-label");
+const thresholdButtons = Array.from(
+  document.querySelectorAll("#threshold-group button")
+);
+const customMinInput = document.getElementById("custom-min-input");
+const customMinApply = document.getElementById("custom-min-apply");
+const PRESET_MIN_VALUES = new Set([0, 500, 1000, 2500]);
 const siteHostEl = document.getElementById("site-host");
 const siteNoteEl = document.getElementById("site-note");
 const ignoreToggle = document.getElementById("ignore-toggle");
-const prodBtn = document.getElementById("url-prod");
-const localBtn = document.getElementById("url-local");
-const openDashboard = document.getElementById("open-dashboard");
+const snoozeBtn = document.getElementById("snooze-btn");
 
 let currentHost = null;
 let state = { ...DEFAULT_SETTINGS };
 
+function getSnoozeMinutesLeft() {
+  const remaining = Number(state.snoozeUntil) - Date.now();
+  if (!Number.isFinite(remaining) || remaining <= 0) return 0;
+  return Math.max(1, Math.ceil(remaining / 60000));
+}
+
 function render() {
+  const snoozeMins = getSnoozeMinutesLeft();
   globalToggle.checked = Boolean(state.enabled);
-  statusText.textContent = state.enabled
-    ? "Active on checkouts"
-    : "Paused globally";
+
+  if (!state.enabled) {
+    statusText.textContent = "Paused globally";
+  } else if (snoozeMins > 0) {
+    statusText.textContent = `Snoozed · ${snoozeMins}m left`;
+  } else {
+    statusText.textContent = "Active on checkouts";
+  }
+
+  if (thresholdLabel) {
+    thresholdLabel.textContent =
+      state.minPrice > 0
+        ? `Only pause above ₹${state.minPrice.toLocaleString("en-IN")}`
+        : "Only pause above";
+  }
+
+  const isPreset = PRESET_MIN_VALUES.has(state.minPrice);
+  for (const btn of thresholdButtons) {
+    const val = Number(btn.getAttribute("data-min") || 0);
+    btn.classList.toggle("active", isPreset && val === state.minPrice);
+  }
+  if (customMinInput && document.activeElement !== customMinInput) {
+    customMinInput.value = isPreset ? "" : String(state.minPrice);
+  }
 
   if (!currentHost) {
     siteHostEl.textContent = "Not available here";
@@ -40,10 +78,39 @@ function render() {
       : "Ignore this site";
   }
 
-  const isLocal = state.appUrl.startsWith(LOCAL_URL);
-  localBtn.classList.toggle("active", isLocal);
-  prodBtn.classList.toggle("active", !isLocal);
-  openDashboard.href = isLocal ? LOCAL_URL : PROD_URL;
+  if (snoozeMins > 0) {
+    snoozeBtn.textContent = `Resume now (${snoozeMins}m left)`;
+    snoozeBtn.classList.add("active");
+  } else {
+    snoozeBtn.textContent = "Snooze for 1 hour";
+    snoozeBtn.classList.remove("active");
+  }
+}
+
+function renderStatus(status) {
+  const hasClonedVoice = Boolean(status?.hasClonedVoice);
+  const signedIn = Boolean(status?.signedIn);
+  const savedTotal = Math.max(0, Math.round(Number(status?.savedTotal) || 0));
+  const pauseCount = Math.max(0, Math.round(Number(status?.pauseCount) || 0));
+
+  voiceDot.classList.toggle("active", hasClonedVoice || signedIn);
+  if (hasClonedVoice) {
+    voiceLabel.textContent = "Your Cloned Voice";
+    cloneLink.style.display = "none";
+  } else if (signedIn) {
+    voiceLabel.textContent = "Default Voice";
+    cloneLink.style.display = "inline";
+  } else {
+    voiceLabel.textContent = "Default Voice (Guest)";
+    cloneLink.style.display = "inline";
+  }
+
+  if (savedTotal > 0 || pauseCount > 0) {
+    const pauseLabel = pauseCount === 1 ? "pause" : "pauses";
+    impactText.innerHTML = `<strong>₹${savedTotal.toLocaleString("en-IN")}</strong> saved · ${pauseCount} ${pauseLabel}`;
+  } else {
+    impactText.textContent = "Ready for your first pause";
+  }
 }
 
 function save(patch) {
@@ -55,10 +122,13 @@ chrome.storage.sync.get(DEFAULT_SETTINGS, (items) => {
   state = {
     enabled: typeof items.enabled === "boolean" ? items.enabled : true,
     whitelist: Array.isArray(items.whitelist) ? items.whitelist : [],
-    appUrl:
-      typeof items.appUrl === "string" && items.appUrl.trim()
-        ? items.appUrl.trim()
-        : PROD_URL,
+    minPrice:
+      Number.isFinite(Number(items.minPrice)) && Number(items.minPrice) >= 0
+        ? Math.round(Number(items.minPrice))
+        : 0,
+    snoozeUntil: Number.isFinite(Number(items.snoozeUntil))
+      ? Number(items.snoozeUntil)
+      : 0,
   };
   render();
 });
@@ -78,6 +148,23 @@ chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
   render();
 });
 
+chrome.storage.local.get(
+  { localSavedTotal: 0, localPauseCount: 0 },
+  (local) => {
+    renderStatus({
+      signedIn: false,
+      hasClonedVoice: false,
+      savedTotal: local?.localSavedTotal || 0,
+      pauseCount: local?.localPauseCount || 0,
+    });
+  }
+);
+
+chrome.runtime.sendMessage({ type: "GET_POPUP_STATUS" }, (status) => {
+  if (chrome.runtime.lastError || !status) return;
+  renderStatus(status);
+});
+
 globalToggle.addEventListener("change", () => {
   save({ enabled: globalToggle.checked });
 });
@@ -93,6 +180,42 @@ ignoreToggle.addEventListener("change", () => {
   save({ whitelist: Array.from(set) });
 });
 
-prodBtn.addEventListener("click", () => save({ appUrl: PROD_URL }));
-localBtn.addEventListener("click", () => save({ appUrl: LOCAL_URL }));
+for (const btn of thresholdButtons) {
+  btn.addEventListener("click", () => {
+    const val = Number(btn.getAttribute("data-min") || 0);
+    if (customMinInput) customMinInput.value = "";
+    save({ minPrice: Number.isFinite(val) && val >= 0 ? val : 0 });
+  });
+}
 
+function applyCustomMinPrice() {
+  if (!customMinInput) return;
+  const raw = customMinInput.value.trim();
+  if (raw === "") {
+    save({ minPrice: 0 });
+    return;
+  }
+  const num = Number(raw);
+  if (!Number.isFinite(num)) return;
+  const clamped = Math.max(0, Math.min(500000, Math.round(num)));
+  customMinInput.value = PRESET_MIN_VALUES.has(clamped) ? "" : String(clamped);
+  save({ minPrice: clamped });
+}
+
+customMinApply?.addEventListener("click", applyCustomMinPrice);
+customMinInput?.addEventListener("keydown", (event) => {
+  if (event.key === "Enter") {
+    event.preventDefault();
+    applyCustomMinPrice();
+  }
+});
+
+snoozeBtn.addEventListener("click", () => {
+  if (getSnoozeMinutesLeft() > 0) {
+    save({ snoozeUntil: 0 });
+  } else {
+    save({ snoozeUntil: Date.now() + SNOOZE_DURATION_MS });
+  }
+});
+
+cloneLink.href = PROD_URL;
