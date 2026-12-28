@@ -15,8 +15,13 @@ const MOOD_GAIN: Record<AiMood, number> = {
   URGENT: 1.2,
 };
 
-const PRE_ROLL_SECONDS = 0.12;
-const PRE_ROLL_SAFETY_MS = 150;
+const PRE_ROLL_SECONDS = 0.22;
+const PRE_ROLL_SAFETY_MS = 280;
+const MIN_CONTINUOUS_HEADROOM = 0.02;
+const INITIAL_START_OFFSET = 0.06;
+const UNDERRUN_RECOVERY_OFFSET = 0.12;
+const RESUME_FADE_IN_SECONDS = 0.005;
+const IDLE_DEBOUNCE_MS = 280;
 
 interface QueuedPcmChunk {
   floatSamples: Float32Array<ArrayBuffer>;
@@ -41,6 +46,9 @@ export class PcmPlayer {
   private activeTurnId: number | null = null;
   private turnBufferedSeconds = 0;
   private turnScheduledSeconds = 0;
+  private isReportingPlaying = false;
+  private idleTimer: number | null = null;
+  private hasScheduledInTurn = false;
   private readonly onPlayingChange?: (isPlaying: boolean) => void;
 
   constructor(
@@ -112,41 +120,86 @@ export class PcmPlayer {
     }
   }
 
+  private clearIdleTimer(): void {
+    if (this.idleTimer !== null) {
+      window.clearTimeout(this.idleTimer);
+      this.idleTimer = null;
+    }
+  }
+
+  private reportPlaying(playing: boolean): void {
+    if (this.isReportingPlaying === playing) {
+      return;
+    }
+    this.isReportingPlaying = playing;
+    this.onPlayingChange?.(playing);
+  }
+
   private scheduleChunk(chunk: QueuedPcmChunk): void {
     if (this.audioCtx.state === "closed") {
       return;
     }
 
+    const now = this.audioCtx.currentTime;
+    const isContinuous =
+      this.hasScheduledInTurn &&
+      this.nextStartTime > now + MIN_CONTINUOUS_HEADROOM;
+
+    let samplesToPlay = chunk.floatSamples;
+    let startAt: number;
+    if (isContinuous) {
+      startAt = this.nextStartTime;
+    } else {
+      startAt =
+        now +
+        (this.hasScheduledInTurn
+          ? UNDERRUN_RECOVERY_OFFSET
+          : INITIAL_START_OFFSET);
+      const fadeSamples = Math.min(
+        samplesToPlay.length,
+        Math.max(1, Math.round(chunk.sampleRate * RESUME_FADE_IN_SECONDS))
+      );
+      const faded = new Float32Array(new ArrayBuffer(samplesToPlay.length * 4));
+      faded.set(samplesToPlay);
+      for (let i = 0; i < fadeSamples; i += 1) {
+        faded[i] *= i / fadeSamples;
+      }
+      samplesToPlay = faded;
+    }
+
     const buffer = this.audioCtx.createBuffer(
       1,
-      chunk.floatSamples.length,
+      samplesToPlay.length,
       chunk.sampleRate
     );
-    buffer.copyToChannel(chunk.floatSamples, 0);
+    buffer.copyToChannel(samplesToPlay, 0);
 
     const source = this.audioCtx.createBufferSource();
     source.buffer = buffer;
     source.connect(this.getOrCreateTurnGain());
 
-    const wasEmpty = this.activeSources.size === 0;
     this.activeSources.add(source);
-    if (wasEmpty) {
-      this.onPlayingChange?.(true);
-    }
+    this.clearIdleTimer();
+    this.reportPlaying(true);
 
     source.onended = () => {
       source.disconnect();
       this.activeSources.delete(source);
       if (this.activeSources.size === 0 && this.preRollQueue.length === 0) {
-        // Keep turnPlaybackStarted true within the same turn so a brief jitter
-        // hiccup never forces the next chunk back into the 120ms pre-roll.
-        this.onPlayingChange?.(false);
+        // Debounce idle reporting so brief network jitter gaps do not flash
+        // the call status badge between Calm and Listening.
+        this.clearIdleTimer();
+        this.idleTimer = window.setTimeout(() => {
+          this.idleTimer = null;
+          if (this.activeSources.size === 0 && this.preRollQueue.length === 0) {
+            this.reportPlaying(false);
+          }
+        }, IDLE_DEBOUNCE_MS);
       }
     };
 
-    const now = this.audioCtx.currentTime;
-    const startAt = this.nextStartTime > now ? this.nextStartTime : now + 0.04;
     source.start(startAt);
+    this.hasScheduledInTurn = true;
     this.nextStartTime = startAt + buffer.duration;
     this.turnScheduledSeconds += buffer.duration;
   }
@@ -157,6 +210,7 @@ export class PcmPlayer {
     }
     this.activeTurnId = turnId;
     this.turnPlaybackStarted = false;
+    this.hasScheduledInTurn = false;
     this.nextStartTime = 0;
     this.carryByte = null;
     this.turnBufferedSeconds = 0;
@@ -222,7 +276,36 @@ export class PcmPlayer {
       return;
     }
 
-    const binary = atob(base64);
+    let binary = atob(base64);
+    if (
+      this.carryByte === null &&
+      binary.length >= 44 &&
+      binary.slice(0, 4) === "RIFF" &&
+      binary.slice(8, 12) === "WAVE"
+    ) {
+      const limit = Math.min(binary.length - 8, 256);
+      let chunkOffset = 12;
+      while (chunkOffset <= limit) {
+        const chunkId = binary.slice(chunkOffset, chunkOffset + 4);
+        const chunkSize =
+          binary.charCodeAt(chunkOffset + 4) |
+          (binary.charCodeAt(chunkOffset + 5) << 8) |
+          (binary.charCodeAt(chunkOffset + 6) << 16) |
+          (binary.charCodeAt(chunkOffset + 7) << 24);
+        if (chunkId === "data") {
+          binary = binary.slice(chunkOffset + 8);
+          break;
+        }
+        if (chunkSize < 0) {
+          break;
+        }
+        chunkOffset += 8 + chunkSize + (chunkSize % 2);
+      }
+      if (binary.length === 0) {
+        return;
+      }
+    }
+
     const hasCarry = this.carryByte !== null;
     const totalBytes = binary.length + (hasCarry ? 1 : 0);
     const usableBytes = totalBytes - (totalBytes % 2);
@@ -233,6 +316,8 @@ export class PcmPlayer {
       }
       return;
     }
+
+    this.clearIdleTimer();
 
     const pcmBytes = new Uint8Array(usableBytes);
     let writeOffset = 0;
@@ -288,14 +373,15 @@ export class PcmPlayer {
   }
 
   stopImmediately(): void {
-    const wasPlaying = this.activeSources.size > 0 || this.preRollQueue.length > 0;
     const sourcesToStop = Array.from(this.activeSources);
     const fadingGain = this.turnGain;
 
     this.clearPreRollTimer();
+    this.clearIdleTimer();
     this.preRollQueue = [];
     this.preRollDuration = 0;
     this.turnPlaybackStarted = false;
+    this.hasScheduledInTurn = false;
     this.activeTurnId = null;
     this.turnBufferedSeconds = 0;
     this.turnScheduledSeconds = 0;
@@ -304,9 +390,8 @@ export class PcmPlayer {
     this.nextStartTime = 0;
     this.carryByte = null;
 
-    if (wasPlaying) {
-      this.onPlayingChange?.(false);
-    }
+    // Report idle immediately on barge-in with zero debounce delay.
+    this.reportPlaying(false);
 
     if (sourcesToStop.length === 0) {
       fadingGain?.disconnect();
@@ -335,7 +420,7 @@ export class PcmPlayer {
           source.disconnect();
         }
         fadingGain.disconnect();
-      }, 45);
+      }, 80);
       return;
     }
 

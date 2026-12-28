@@ -6,6 +6,8 @@ import { LiquidBlobMeter, LiveEnergyBar } from "./LiveEnergyBar";
 import {
   CheckCircleIcon,
   CloseIcon,
+  MicIcon,
+  MicOffIcon,
   PhoneOffIcon,
   SparkMemoryIcon,
   VaultIcon,
@@ -80,6 +82,10 @@ interface LiveCallOverlayProps {
   onEndCall: () => void;
   onDismissVerdict: () => void;
   onRetryCall?: () => void;
+  micMuted?: boolean;
+  noisyRoomMode?: boolean;
+  onToggleMute?: () => void;
+  onToggleNoisyRoom?: () => void;
 }
 
 function formatCallDuration(seconds: number): string {
@@ -139,6 +145,10 @@ export function LiveCallOverlay({
   onEndCall,
   onDismissVerdict,
   onRetryCall,
+  micMuted = false,
+  noisyRoomMode = false,
+  onToggleMute,
+  onToggleNoisyRoom,
 }: LiveCallOverlayProps) {
   const [showTranscript, setShowTranscript] = useState(false);
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
@@ -209,11 +219,13 @@ export function LiveCallOverlay({
       : "Saved"
     : callStatus === "connecting"
       ? "Connecting"
-      : isAiSpeaking
-        ? MOOD_LABEL[currentMood]
-        : isUserSpeaking
-          ? "Speaking"
-          : "Listening";
+      : micMuted
+        ? "Muted"
+        : isAiSpeaking
+          ? MOOD_LABEL[currentMood]
+          : isUserSpeaking
+            ? "Speaking"
+            : "Listening";
 
   const score = prismState?.convictionScore ?? 0;
   const targetThreshold = prismState?.threshold ?? threshold;
@@ -269,6 +281,21 @@ export function LiveCallOverlay({
         </div>
 
         <div className="flex items-center gap-3 text-xs text-white/55">
+          {onToggleNoisyRoom && (
+            <button
+              type="button"
+              onClick={onToggleNoisyRoom}
+              aria-pressed={noisyRoomMode}
+              title="Tightens mic gate to block nearby background voices"
+              className={`rounded-full border px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                noisyRoomMode
+                  ? "border-[#34D399]/40 bg-[#34D399]/15 text-[#A7F3D0]"
+                  : "border-white/12 bg-white/[0.05] text-white/65 hover:bg-white/10 hover:text-white/90"
+              }`}
+            >
+              {noisyRoomMode ? "Focus: High" : "Focus: Auto"}
+            </button>
+          )}
           <span>{activeLang}</span>
           <span className="text-white/20" aria-hidden="true">
             ·
@@ -283,7 +310,7 @@ export function LiveCallOverlay({
       </div>
 
       {/* Center stage: pinned outer scroll wrapper with inner flex centering */}
-      <div className="min-h-0 w-full max-w-6xl overflow-y-auto overscroll-contain py-2">
+      <div className="min-h-0 w-full max-w-6xl overflow-y-auto overscroll-contain no-scrollbar py-2">
         <div className="flex min-h-full flex-col items-center justify-center gap-3 sm:gap-4">
           <div className="relative flex shrink-0 items-center justify-center">
             <VoiceOrbCanvas
@@ -299,7 +326,7 @@ export function LiveCallOverlay({
 
           {/* Live captions remain mounted even after verdict so users can keep chatting */}
           <div className="flex min-h-[64px] w-full flex-col items-center justify-center gap-2.5 px-2 text-center sm:min-h-[84px] sm:px-6">
-            <div className="max-h-[24vh] w-full overflow-y-auto px-2">
+            <div className="w-full px-2 py-1">
               <p className="mx-auto w-full max-w-xl text-balance font-serif text-[21px] leading-[1.28] tracking-[-0.01em] text-[#FCFBF9] sm:text-[26px] md:max-w-3xl lg:max-w-4xl lg:text-[32px] xl:max-w-5xl">
                 {latestAi ? (
                   <AiSyncedCaption
@@ -450,6 +477,28 @@ export function LiveCallOverlay({
 
       {/* Bottom action dock */}
       <div className="flex shrink-0 items-center gap-3.5 pt-2">
+        {onToggleMute && (
+          <button
+            type="button"
+            disabled={callStatus !== "live"}
+            onClick={onToggleMute}
+            aria-label={micMuted ? "Unmute microphone" : "Mute microphone"}
+            aria-pressed={micMuted}
+            title={micMuted ? "Unmute microphone" : "Mute microphone"}
+            className={`flex h-12 w-12 items-center justify-center rounded-full shadow-lg transition-all hover:scale-105 disabled:opacity-40 ${
+              micMuted
+                ? "border border-amber-400/40 bg-amber-500/20 text-amber-200 hover:bg-amber-500/30"
+                : "border border-white/10 bg-white/10 text-white/85 hover:bg-white/15"
+            }`}
+          >
+            {micMuted ? (
+              <MicOffIcon className="h-5 w-5" />
+            ) : (
+              <MicIcon className="h-5 w-5" />
+            )}
+          </button>
+        )}
+
         <button
           type="button"
           disabled={Boolean(verdict) || callStatus !== "live"}

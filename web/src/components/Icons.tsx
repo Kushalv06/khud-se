@@ -98,6 +98,29 @@ export function MicIcon({ className = "h-4 w-4" }: IconProps) {
   );
 }
 
+export function MicOffIcon({ className = "h-4 w-4" }: IconProps) {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.75"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      className={className}
+      aria-hidden="true"
+    >
+      <line x1="2" y1="2" x2="22" y2="22" />
+      <path d="M18.89 13.23A7.12 7.12 0 0 0 19 12" />
+      <path d="M5 10a7 7 0 0 0 10.6 6" />
+      <path d="M15 9.34V6a3 3 0 0 0-5.68-1.33" />
+      <path d="M9 9v3a3 3 0 0 0 5.12 2.12" />
+      <path d="M12 19v2" />
+      <path d="M8 21h8" />
+    </svg>
+  );
+}
+
 export function PhoneCallIcon({ className = "h-4 w-4" }: IconProps) {
   return (
     <svg

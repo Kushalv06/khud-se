@@ -27,6 +27,7 @@ interface CallAuthSuccess {
   apiBase: string;
   token: string;
   defaultLang: string;
+  defaultSpeaker?: string | null;
   voiceMode: "clone" | "bulbul";
 }
 
@@ -176,6 +177,10 @@ function requestCallAuth(): Promise<CallAuthResponse> {
               typeof obj.defaultLang === "string" && obj.defaultLang.trim()
                 ? obj.defaultLang.trim()
                 : "en-IN",
+            defaultSpeaker:
+              typeof obj.defaultSpeaker === "string" && obj.defaultSpeaker.trim()
+                ? obj.defaultSpeaker.trim()
+                : null,
             voiceMode: obj.voiceMode === "clone" ? "clone" : "bulbul",
           });
           return;
@@ -311,6 +316,8 @@ function ExtCallApp({ isStandalone }: { isStandalone: boolean }) {
   const [recalledMemories, setRecalledMemories] = useState<CallMemoryMatch[]>([]);
   const [verdict, setVerdict] = useState<CallVerdictState | null>(null);
   const [callError, setCallError] = useState<string | null>(null);
+  const [micMuted, setMicMuted] = useState(false);
+  const [noisyRoomMode, setNoisyRoomMode] = useState(false);
   const [micPromptNeeded, setMicPromptNeeded] = useState(false);
   const [resumeNeeded, setResumeNeeded] = useState(false);
   const [showColdStartNote, setShowColdStartNote] = useState(false);
@@ -326,6 +333,11 @@ function ExtCallApp({ isStandalone }: { isStandalone: boolean }) {
   const silentGainRef = useRef<GainNode | null>(null);
   const downsamplerRef = useRef<Pcm16Downsampler | null>(null);
   const pendingSessionRef = useRef<PendingAudioSession | null>(null);
+  const micMutedRef = useRef(false);
+  const noisyRoomModeRef = useRef(false);
+
+  micMutedRef.current = micMuted;
+  noisyRoomModeRef.current = noisyRoomMode;
 
   const callSeqRef = useRef(0);
   const startingRef = useRef(false);
@@ -441,6 +453,17 @@ function ExtCallApp({ isStandalone }: { isStandalone: boolean }) {
     finish();
   }, [item, price, notifyParentClose]);
 
+  useEffect(() => {
+    const workletNode = workletNodeRef.current;
+    if (!workletNode) return;
+    workletNode.port.postMessage({
+      type: "config",
+      gateEnabled: noisyRoomMode,
+      muted: micMuted,
+      mode: "noisy",
+    });
+  }, [micMuted, noisyRoomMode]);
+
   const releaseResources = useCallback(async (waitForFlush: boolean) => {
     playerRef.current?.stopImmediately();
     pendingSessionRef.current = null;
@@ -548,6 +571,12 @@ function ExtCallApp({ isStandalone }: { isStandalone: boolean }) {
       micAnalyser.fftSize = 256;
       micAnalyser.smoothingTimeConstant = 0.65;
       const workletNode = new AudioWorkletNode(captureCtx, "pcm-processor");
+      workletNode.port.postMessage({
+        type: "config",
+        gateEnabled: noisyRoomModeRef.current,
+        muted: micMutedRef.current,
+        mode: "noisy",
+      });
       const silentGain = captureCtx.createGain();
       silentGain.gain.value = 0;
 
@@ -606,6 +635,7 @@ function ExtCallApp({ isStandalone }: { isStandalone: boolean }) {
             price,
             languageCode: auth.defaultLang,
             voiceMode: auth.voiceMode,
+            ...(auth.defaultSpeaker ? { bulbulSpeaker: auth.defaultSpeaker } : {}),
           })
         );
         callStartedRef.current = true;
@@ -677,10 +707,6 @@ function ExtCallApp({ isStandalone }: { isStandalone: boolean }) {
             break;
           case "user_partial":
             setUserPartial(msg.text);
-            if (msg.text.trim().length > 0) {
-              isAiGeneratingRef.current = false;
-              setIsAiGenerating(false);
-            }
             if (msg.languageCode) {
               setActiveLang(msg.languageCode);
             }
@@ -903,6 +929,8 @@ function ExtCallApp({ isStandalone }: { isStandalone: boolean }) {
       setIsUserSpeaking(false);
       setIsAiPlaying(false);
       setIsAiGenerating(false);
+      setMicMuted(false);
+      micMutedRef.current = false;
       setCallStatus("connecting");
 
       // Instant Permissions-Policy pre-check avoids any wasted flash on strict sites (e.g. Meesho).
@@ -1242,6 +1270,10 @@ function ExtCallApp({ isStandalone }: { isStandalone: boolean }) {
         onEndCall={() => void handleEndCall()}
         onDismissVerdict={() => void handleEndCall()}
         onRetryCall={handleMicRetryClick}
+        micMuted={micMuted}
+        noisyRoomMode={noisyRoomMode}
+        onToggleMute={() => setMicMuted((prev) => !prev)}
+        onToggleNoisyRoom={() => setNoisyRoomMode((prev) => !prev)}
       />
       {showColdStartNote && callStatus === "connecting" && !callError && (
         <div className="pointer-events-none fixed inset-x-0 top-14 z-[60] flex justify-center px-4">

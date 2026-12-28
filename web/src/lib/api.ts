@@ -9,6 +9,7 @@ export interface UserProfile {
   name: string;
   email: string;
   voiceId: string | null;
+  defaultSpeaker?: string | null;
   isGuest?: boolean;
   defaultLang: string;
   strictnessLevel: number;
@@ -215,7 +216,11 @@ export function fetchMe(token: string): Promise<{ user: UserProfile }> {
 
 export function updatePreferences(
   token: string,
-  payload: { strictnessLevel?: number; defaultLang?: string }
+  payload: {
+    strictnessLevel?: number;
+    defaultLang?: string;
+    defaultSpeaker?: string | null;
+  }
 ): Promise<{ user: UserProfile }> {
   return requestJson<{ user: UserProfile }>(
     "/api/auth/preferences",

@@ -181,6 +181,8 @@ export default function App() {
   );
   const [verdict, setVerdict] = useState<CallVerdictState | null>(null);
   const [callError, setCallError] = useState<string | null>(null);
+  const [micMuted, setMicMuted] = useState(false);
+  const [noisyRoomMode, setNoisyRoomMode] = useState(false);
 
   // Audio / WS refs
   const wsRef = useRef<WebSocket | null>(null);
@@ -203,10 +205,14 @@ export default function App() {
   const callStatusRef = useRef<"idle" | "connecting" | "live" | "stopping">("idle");
   const isAiGeneratingRef = useRef(false);
   const tokenRef = useRef<string | null>(token);
+  const micMutedRef = useRef(false);
+  const noisyRoomModeRef = useRef(false);
 
   callStatusRef.current = callStatus;
   isAiGeneratingRef.current = isAiGenerating;
   tokenRef.current = token;
+  micMutedRef.current = micMuted;
+  noisyRoomModeRef.current = noisyRoomMode;
 
   const hasClonedVoice = Boolean(user?.voiceId);
   const threshold = getThresholdForLevel(user?.strictnessLevel ?? 3);
@@ -358,6 +364,17 @@ export default function App() {
       verdictTimerRef.current = null;
     }
   }, []);
+
+  useEffect(() => {
+    const workletNode = workletNodeRef.current;
+    if (!workletNode) return;
+    workletNode.port.postMessage({
+      type: "config",
+      gateEnabled: noisyRoomMode,
+      muted: micMuted,
+      mode: "noisy",
+    });
+  }, [micMuted, noisyRoomMode]);
 
   const releaseCallResources = useCallback(async (waitForFlush: boolean) => {
     playerRef.current?.stopImmediately();
@@ -606,6 +623,8 @@ export default function App() {
     setIsUserSpeaking(false);
     setIsAiPlaying(false);
     setIsAiGenerating(false);
+    setMicMuted(false);
+    micMutedRef.current = false;
     setActiveLang(startLang);
     setCallStatus("connecting");
     setOverlayOpen(true);
@@ -802,6 +821,7 @@ export default function App() {
           break;
         case "interrupt":
           blockedThroughTurnIdRef.current = highestAiTurnIdRef.current;
+          isAiGeneratingRef.current = false;
           setIsAiGenerating(false);
           playerRef.current?.stopImmediately();
           setMessages((prev) =>
@@ -900,6 +920,12 @@ export default function App() {
       micAnalyser.fftSize = 256;
       micAnalyser.smoothingTimeConstant = 0.65;
       const workletNode = new AudioWorkletNode(captureCtx, "pcm-processor");
+      workletNode.port.postMessage({
+        type: "config",
+        gateEnabled: noisyRoomModeRef.current,
+        muted: micMutedRef.current,
+        mode: "noisy",
+      });
       const silentGain = captureCtx.createGain();
       silentGain.gain.value = 0;
 
@@ -1036,6 +1062,10 @@ export default function App() {
           onManualVault={handleManualVault}
           onEndCall={() => void handleEndCall()}
           onDismissVerdict={handleDismissVerdict}
+          micMuted={micMuted}
+          noisyRoomMode={noisyRoomMode}
+          onToggleMute={() => setMicMuted((prev) => !prev)}
+          onToggleNoisyRoom={() => setNoisyRoomMode((prev) => !prev)}
         />
       </div>
     );
@@ -1266,6 +1296,10 @@ export default function App() {
         onManualVault={handleManualVault}
         onEndCall={() => void handleEndCall()}
         onDismissVerdict={handleDismissVerdict}
+        micMuted={micMuted}
+        noisyRoomMode={noisyRoomMode}
+        onToggleMute={() => setMicMuted((prev) => !prev)}
+        onToggleNoisyRoom={() => setNoisyRoomMode((prev) => !prev)}
       />
     </div>
   );
