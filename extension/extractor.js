@@ -31,11 +31,21 @@
 
   const INR_AMOUNT_RE = /(?:₹|rs\.?|inr)\s*([0-9][0-9,]*(?:\.[0-9]{1,2})?)/gi;
 
+  const RECURRING_SUFFIX_RE = /^\s*\/\s*(?:m|mo|mon|month|yr|year)\b/i;
+
+  const EMI_OR_ADDON_ROW_RE =
+    /\b(buy with emi|emi from|no cost emi|extended warranty|damage protection|protection plan|oneassist|onsitego)\b/i;
+
+  const PRODUCT_URL_RE = /\/(?:dp|gp\/product|p\/itm|product|item)\b/i;
+
+  const PAY_CHECKOUT_BTN_RE =
+    /\b(place order|place your order|proceed to pay|proceed to checkout|continue to pay|continue to payment|continue to checkout|click to pay|tap to pay|slide to pay|pay now|pay using|make payment|complete order|complete purchase|confirm order|checkout|order now|pay\s*(?:₹|rs\.?|inr))\b/i;
+
   const SKIP_SELF_PRICE_RE =
-    /\b(mrp|you save|saved|save\s*(?:₹|rs\.?|inr)|cashback|emi|\/mo|per month|free delivery|orders above|bank offer|on exchange|exchange bonus|up to\s*(?:₹|rs\.?|inr)|instant discount|voucher|coupon)\b/i;
+    /\b(mrp|you save|saved|save\s*(?:₹|rs\.?|inr)|cashback|emi|\/mo|per month|free delivery|orders above|bank offer|on exchange|exchange bonus|up to\s*(?:₹|rs\.?|inr)|instant discount|voucher|coupon|extended warranty|damage protection|protection plan|oneassist|onsitego|apply offers)\b|\/\s*(?:m|mo|mon|month|yr|year)\b/i;
 
   const PROMO_ROW_PENALTY_RE =
-    /\b(bank offer|on exchange|exchange up to|cashback|emi|\/mo|per month|coupon|voucher|instant discount|up to\s*(?:₹|rs\.?|inr))\b/i;
+    /\b(bank offer|on exchange|exchange up to|cashback|emi|\/mo|per month|coupon|voucher|instant discount|up to\s*(?:₹|rs\.?|inr)|extended warranty|damage protection|protection plan|oneassist|onsitego|apply offers)\b|\/\s*(?:m|mo|mon|month|yr|year)\b/i;
 
   const SKIP_PRICE_TEXT_RE =
     /\b(mrp|you save|saved|save\s*(?:₹|rs\.?|inr)|discount|off\b|cashback|emi|coupon|original price|was\s*(?:₹|rs\.?|inr)|free delivery above|orders above)\b/i;
@@ -112,10 +122,35 @@
     return Math.round(value);
   }
 
+  const AMAZON_MAIN_PRICE_SELECTORS = [
+    "#corePriceDisplay_desktop_feature_div .priceToPay",
+    "#corePrice_feature_div .apexPriceToPay",
+    "#corePrice_feature_div .priceToPay",
+    '#corePriceDisplay_desktop_feature_div .a-price:not(.a-text-price):not([data-a-strike="true"])',
+    '#corePrice_feature_div .a-price:not(.a-text-price):not([data-a-strike="true"])',
+    '#tp_price_block_total_price_ww .a-price:not(.a-text-price):not([data-a-strike="true"])',
+  ];
+
+  function isAddonOrWarrantyNode(el) {
+    if (!el || el.nodeType !== 1 || typeof el.closest !== "function") return false;
+    return Boolean(
+      el.closest(
+        '.abbListItem, [id^="abb" i], [id*="abbList" i], [id^="mbb" i], [class*="mbb__"], #attach-accessory-pane, #attach-warranty-display, [id*="warranty" i], [id*="protection" i]'
+      )
+    );
+  }
+
   function isElementHiddenOrStruck(el) {
     if (!el || el.nodeType !== 1) return false;
     const tag = el.tagName;
     if (tag === "DEL" || tag === "S" || tag === "STRIKE") return true;
+    if (
+      el.classList?.contains("a-text-price") ||
+      el.getAttribute("data-a-strike") === "true" ||
+      Boolean(el.closest('.a-text-price, [data-a-strike="true"]'))
+    ) {
+      return true;
+    }
     try {
       const style = window.getComputedStyle(el);
       if (style.display === "none" || style.visibility === "hidden") return true;
@@ -188,6 +223,11 @@
     INR_AMOUNT_RE.lastIndex = 0;
     let match;
     while ((match = INR_AMOUNT_RE.exec(text)) !== null) {
+      const after = text.slice(
+        match.index + match[0].length,
+        match.index + match[0].length + 12
+      );
+      if (RECURRING_SUFFIX_RE.test(after)) continue;
       const val = parseInrValue(match[1]);
       if (val !== null) return val;
     }
@@ -220,6 +260,7 @@
 
     for (const el of elements) {
       if (el.closest("#khudse-ext-host")) continue;
+      if (isAddonOrWarrantyNode(el)) continue;
       if (el.children.length > 4) continue;
       // Element-level text handles split DOM like <span>₹</span><span>1,499</span>
       const raw = cleanText(el.innerText || el.textContent || "");
@@ -233,9 +274,17 @@
       }
 
       const rowContext = getContextTextForNode(el);
+      if (
+        EMI_OR_ADDON_ROW_RE.test(rowContext) &&
+        !HIGH_PRIORITY_LABEL_RE.test(rowContext)
+      ) {
+        continue;
+      }
       INR_AMOUNT_RE.lastIndex = 0;
       let m;
       while ((m = INR_AMOUNT_RE.exec(raw)) !== null) {
+        const after = raw.slice(m.index + m[0].length, m.index + m[0].length + 12);
+        if (RECURRING_SUFFIX_RE.test(after)) continue;
         const val = parseInrValue(m[1]);
         if (val === null) continue;
         const before = raw.slice(Math.max(0, m.index - 12), m.index);
@@ -334,6 +383,86 @@
     return null;
   }
 
+  function extractProductPageSellingPrice() {
+    for (const selector of AMAZON_MAIN_PRICE_SELECTORS) {
+      const matches = document.querySelectorAll(selector);
+      for (const el of matches) {
+        if (el.closest("#khudse-ext-host")) continue;
+        if (isAddonOrWarrantyNode(el) || isElementHiddenOrStruck(el)) continue;
+        const offscreen = cleanText(el.querySelector(".a-offscreen")?.textContent || "");
+        const offscreenVal = extractFirstPriceFromText(offscreen);
+        if (offscreenVal !== null) return offscreenVal;
+        const fallbackVal = extractFirstPriceFromText(
+          cleanText(el.innerText || el.textContent || "")
+        );
+        if (fallbackVal !== null) return fallbackVal;
+      }
+    }
+    return null;
+  }
+
+  function extractProductPageHeroPrice() {
+    const elements = document.querySelectorAll("span, div, p, strong, b, h1, h2, h3");
+    let best = null;
+    for (const el of elements) {
+      if (el.children.length > 4) continue;
+      if (el.closest("#khudse-ext-host")) continue;
+      if (isAddonOrWarrantyNode(el)) continue;
+      if (isElementHiddenOrStruck(el) || !isVisibleElement(el)) continue;
+
+      const docTop = el.getBoundingClientRect().top + window.scrollY;
+      if (docTop < 0 || docTop > 1600) continue;
+
+      const raw = cleanText(el.innerText || el.textContent || "");
+      if (!raw || raw.length > 36) continue;
+      if (isDigitReelText(raw) || isInsideDigitReel(el, document.body)) continue;
+      if (!/(?:₹|rs\.?|inr)/i.test(raw)) continue;
+      if (SKIP_SELF_PRICE_RE.test(raw)) continue;
+
+      const rowContext = getContextTextForNode(el);
+      if (EMI_OR_ADDON_ROW_RE.test(rowContext)) continue;
+
+      const val = extractFirstPriceFromText(raw);
+      if (val === null) continue;
+
+      let score = 0;
+      try {
+        const fs = parseFloat(window.getComputedStyle(el).fontSize || "0");
+        if (fs >= 28) score += 55;
+        else if (fs >= 22) score += 45;
+        else if (fs >= 18) score += 25;
+        else if (fs >= 16) score += 10;
+      } catch {
+        // Ignore computed style failures.
+      }
+      if (/^(?:₹|rs\.?|inr)\s*[0-9,]+(?:\.[0-9]{1,2})?$/i.test(raw)) {
+        score += 20;
+      }
+      if (docTop <= 850) {
+        score += 15;
+      }
+      score += Math.round(scoreLabelContext(rowContext) / 4);
+      if (PROMO_ROW_PENALTY_RE.test(rowContext)) {
+        score -= 50;
+      }
+      if (
+        /\b(?:64|128|256|512)\s*gb\b|\b[12]\s*tb\b/i.test(rowContext) &&
+        (rowContext.match(/(?:₹|rs\.?|inr)/gi) || []).length >= 2
+      ) {
+        score -= 45;
+      }
+
+      if (
+        !best ||
+        score > best.score ||
+        (score === best.score && docTop < best.docTop)
+      ) {
+        best = { price: val, score, docTop };
+      }
+    }
+    return best && best.score >= 55 ? best.price : null;
+  }
+
   function extractVisibleViewportPrice() {
     const maxY = Math.max(window.innerHeight * 0.72, 480);
     const elements = document.querySelectorAll("span, div, p, strong, b, h2, h3");
@@ -341,6 +470,7 @@
     for (const el of elements) {
       if (el.children.length > 4) continue;
       if (el.closest("#khudse-ext-host")) continue;
+      if (isAddonOrWarrantyNode(el)) continue;
       const text = cleanText(el.innerText || el.textContent || "");
       if (text.length === 0 || text.length > 36) continue;
       if (isDigitReelText(text) || isInsideDigitReel(el, document.body)) continue;
@@ -348,11 +478,19 @@
       if (SKIP_SELF_PRICE_RE.test(text) || SKIP_PRICE_TEXT_RE.test(text)) continue;
       if (isElementHiddenOrStruck(el) || !isVisibleElement(el)) continue;
 
+      const rowContext = getContextTextForNode(el);
+      if (
+        EMI_OR_ADDON_ROW_RE.test(rowContext) &&
+        !HIGH_PRIORITY_LABEL_RE.test(rowContext)
+      ) {
+        continue;
+      }
+
       const rect = el.getBoundingClientRect();
       if (rect.top < 0 || rect.top > maxY) continue;
       const val = extractFirstPriceFromText(text);
       if (val !== null) {
-        let score = scoreLabelContext(getContextTextForNode(el));
+        let score = scoreLabelContext(rowContext);
         try {
           const fs = parseFloat(window.getComputedStyle(el).fontSize || "0");
           if (fs >= 18) score += 25;
@@ -654,74 +792,164 @@
     const urlStr = window.location.href;
     const jsonLdProducts = collectJsonLdProducts();
 
+    const btnLabel = getCleanButtonLabel(buttonEl);
+    const isCartOrPayFlow =
+      CART_URL_RE.test(urlStr) || PAY_CHECKOUT_BTN_RE.test(btnLabel);
+    const isProductPage =
+      !isCartOrPayFlow &&
+      (PRODUCT_URL_RE.test(urlStr) ||
+        Boolean(
+          document.querySelector(
+            "#productTitle, #corePriceDisplay_desktop_feature_div"
+          )
+        ));
+
     let price = 0;
     let priceConfidence = "low";
-
-    // Signal 0: Explicit price / data-price / subtext attributes on button (or same-size parent)
-    const attrPrice = extractPriceFromButtonAttrs(buttonEl);
-    if (attrPrice !== null) {
-      price = attrPrice;
-      priceConfidence = "high";
-    }
-
-    // Signal A: Price right inside the clicked button (e.g. "Pay ₹480")
-    if (price === 0) {
-      const btnPrice = extractFirstPriceFromText(getCleanButtonLabel(buttonEl));
-      if (btnPrice !== null) {
-        price = btnPrice;
-        priceConfidence = "high";
-      }
-    }
-
-    // Signal B: Walk up up to 8 parent containers with semantic total ranking.
-    // Accept immediately only on high-confidence total rows (e.g. cart/checkout).
     let domRes = null;
-    if (price === 0) {
-      let cur = buttonEl.parentElement;
-      for (let depth = 0; depth < 8 && cur; depth += 1) {
-        const res = extractPriceFromContainer(cur);
-        if (res && res.price > 0) {
-          domRes = res;
-          if (res.highConfidence) {
-            price = res.price;
-            priceConfidence = "high";
-          }
-          break;
-        }
-        cur = cur.parentElement;
-      }
-    }
 
-    // Signal C: Structured Data (JSON-LD Product) — exact price on product pages
-    if (price === 0) {
-      const ldPrice = extractPriceFromJsonLd(jsonLdProducts);
-      if (ldPrice !== null) {
-        price = ldPrice;
+    if (isProductPage) {
+      // 1. Explicit Amazon product-page selling price
+      const productSellingPrice = extractProductPageSellingPrice();
+      if (productSellingPrice !== null) {
+        price = productSellingPrice;
         priceConfidence = "high";
       }
-    }
 
-    // Signal D: Meta tags
-    if (price === 0) {
-      const metaPrice = extractPriceFromMeta();
-      if (metaPrice !== null) {
-        price = metaPrice;
+      // 2. Structured Data (JSON-LD Product)
+      if (price === 0) {
+        const ldPrice = extractPriceFromJsonLd(jsonLdProducts);
+        if (ldPrice !== null) {
+          price = ldPrice;
+          priceConfidence = "high";
+        }
+      }
+
+      // 3. Meta tags
+      if (price === 0) {
+        const metaPrice = extractPriceFromMeta();
+        if (metaPrice !== null) {
+          price = metaPrice;
+          priceConfidence = "medium";
+        }
+      }
+
+      // 4. Flipkart & non-JSON-LD hero selling price
+      if (price === 0) {
+        const heroPrice = extractProductPageHeroPrice();
+        if (heroPrice !== null) {
+          price = heroPrice;
+          priceConfidence = "high";
+        }
+      }
+
+      // 5. Fallback chain if still 0
+      if (price === 0) {
+        const attrPrice = extractPriceFromButtonAttrs(buttonEl);
+        if (attrPrice !== null) {
+          price = attrPrice;
+          priceConfidence = "high";
+        }
+      }
+      if (price === 0) {
+        const btnPrice = extractFirstPriceFromText(btnLabel);
+        if (btnPrice !== null) {
+          price = btnPrice;
+          priceConfidence = "high";
+        }
+      }
+      if (price === 0) {
+        let cur = buttonEl.parentElement;
+        for (let depth = 0; depth < 8 && cur; depth += 1) {
+          const res = extractPriceFromContainer(cur);
+          if (res && res.price > 0) {
+            domRes = res;
+            if (res.highConfidence) {
+              price = res.price;
+              priceConfidence = "high";
+            }
+            break;
+          }
+          cur = cur.parentElement;
+        }
+      }
+      if (price === 0 && domRes && domRes.price > 0) {
+        price = domRes.price;
         priceConfidence = "medium";
       }
-    }
+      if (price === 0) {
+        const visPrice = extractVisibleViewportPrice();
+        if (visPrice !== null) {
+          price = visPrice;
+          priceConfidence = "medium";
+        }
+      }
+    } else {
+      // Cart / Checkout flows keep the existing cart-first order untouched.
+      // Signal 0: Explicit price / data-price / subtext attributes on button (or same-size parent)
+      const attrPrice = extractPriceFromButtonAttrs(buttonEl);
+      if (attrPrice !== null) {
+        price = attrPrice;
+        priceConfidence = "high";
+      }
 
-    // Fallback to medium-confidence Signal B DOM container result
-    if (price === 0 && domRes && domRes.price > 0) {
-      price = domRes.price;
-      priceConfidence = "medium";
-    }
+      // Signal A: Price right inside the clicked button (e.g. "Pay ₹480")
+      if (price === 0) {
+        const btnPrice = extractFirstPriceFromText(btnLabel);
+        if (btnPrice !== null) {
+          price = btnPrice;
+          priceConfidence = "high";
+        }
+      }
 
-    // Signal E: Visible top-viewport price fallback
-    if (price === 0) {
-      const visPrice = extractVisibleViewportPrice();
-      if (visPrice !== null) {
-        price = visPrice;
+      // Signal B: Walk up up to 8 parent containers with semantic total ranking.
+      if (price === 0) {
+        let cur = buttonEl.parentElement;
+        for (let depth = 0; depth < 8 && cur; depth += 1) {
+          const res = extractPriceFromContainer(cur);
+          if (res && res.price > 0) {
+            domRes = res;
+            if (res.highConfidence) {
+              price = res.price;
+              priceConfidence = "high";
+            }
+            break;
+          }
+          cur = cur.parentElement;
+        }
+      }
+
+      // Signal C: Structured Data (JSON-LD Product)
+      if (price === 0) {
+        const ldPrice = extractPriceFromJsonLd(jsonLdProducts);
+        if (ldPrice !== null) {
+          price = ldPrice;
+          priceConfidence = "high";
+        }
+      }
+
+      // Signal D: Meta tags
+      if (price === 0) {
+        const metaPrice = extractPriceFromMeta();
+        if (metaPrice !== null) {
+          price = metaPrice;
+          priceConfidence = "medium";
+        }
+      }
+
+      // Fallback to medium-confidence Signal B DOM container result
+      if (price === 0 && domRes && domRes.price > 0) {
+        price = domRes.price;
         priceConfidence = "medium";
+      }
+
+      // Signal E: Visible top-viewport price fallback
+      if (price === 0) {
+        const visPrice = extractVisibleViewportPrice();
+        if (visPrice !== null) {
+          price = visPrice;
+          priceConfidence = "medium";
+        }
       }
     }
 

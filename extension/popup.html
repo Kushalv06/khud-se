@@ -110,6 +110,12 @@
         background: #ece9e1;
         margin: 9px 0;
       }
+      .impact-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+      }
       .impact {
         font-size: 11.5px;
         color: #57534e;
@@ -118,6 +124,37 @@
       .impact strong {
         color: #141517;
         font-weight: 600;
+      }
+      .refresh-btn {
+        width: 24px;
+        height: 24px;
+        border-radius: 999px;
+        border: 1px solid #e6e3dc;
+        background: #f6f5f1;
+        color: #57534e;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        cursor: pointer;
+        flex-shrink: 0;
+        padding: 0;
+        transition: background-color 150ms ease, color 150ms ease, border-color 150ms ease;
+      }
+      .refresh-btn:hover {
+        background: #efece5;
+        color: #141517;
+      }
+      .refresh-btn:disabled {
+        opacity: 0.6;
+        cursor: default;
+      }
+      .refresh-btn.spinning svg {
+        animation: ksSpin 700ms linear infinite;
+      }
+      @keyframes ksSpin {
+        to {
+          transform: rotate(360deg);
+        }
       }
       .host {
         font-size: 12.5px;
@@ -311,7 +348,21 @@
         </a>
       </div>
       <div class="divider"></div>
-      <div class="impact" id="impact-text">Ready for your first pause</div>
+      <div class="impact-row">
+        <div class="impact" id="impact-text">Syncing...</div>
+        <button
+          type="button"
+          class="refresh-btn"
+          id="refresh-status"
+          title="Refresh account & savings"
+          aria-label="Refresh account and savings"
+        >
+          <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 12a9 9 0 1 1-2.64-6.36" />
+            <path d="M21 3v6h-6" />
+          </svg>
+        </button>
+      </div>
     </div>
 
     <div class="card">

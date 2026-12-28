@@ -2,38 +2,84 @@
   if (window.__khudseSyncTokenLoaded) return;
   window.__khudseSyncTokenLoaded = true;
 
-  const TOKEN_KEY = "future_me_token";
-  const isLocalHost =
-    window.location.hostname === "localhost" ||
-    window.location.hostname === "127.0.0.1";
-  const STORAGE_KEY = isLocalHost ? "authToken_local" : "authToken_prod";
-
-  function syncTokenValue(token) {
-    try {
-      if (typeof token === "string" && token.trim().length > 0) {
-        chrome.storage.local.set({ [STORAGE_KEY]: token.trim() });
-      } else {
-        chrome.storage.local.remove(STORAGE_KEY);
-      }
-    } catch {
-      // Ignore invalidated extension context errors.
-    }
-  }
-
   // Only sync from top-level KhudSe tabs (never from embedded iframes).
   if (window.top !== window.self) {
     return;
   }
 
+  const isLocalHost =
+    window.location.hostname === "localhost" ||
+    window.location.hostname === "127.0.0.1";
+  // Keep localhost dev sessions isolated so they never overwrite production extension auth.
+  if (isLocalHost) {
+    return;
+  }
+
+  const TOKEN_KEY = "future_me_token";
+  const PROD_TOKEN_KEY = "authToken_prod";
+  const CLEAR_ON_LOGOUT_KEYS = [
+    PROD_TOKEN_KEY,
+    "authToken",
+    "popupCache",
+    "localSavedTotal",
+    "localPauseCount",
+  ];
+  const CLEAR_ON_SWITCH_KEYS = [
+    "authToken",
+    "popupCache",
+    "localSavedTotal",
+    "localPauseCount",
+  ];
+
+  let hadWebToken = false;
+
+  function syncTokenValue(token, isExplicitLogout) {
+    const cleaned = typeof token === "string" ? token.trim() : "";
+    try {
+      if (!cleaned) {
+        if (isExplicitLogout) {
+          chrome.storage.local.remove(CLEAR_ON_LOGOUT_KEYS);
+        }
+        return;
+      }
+
+      chrome.storage.local.get({ [PROD_TOKEN_KEY]: null }, (res) => {
+        if (chrome.runtime.lastError) return;
+        const current =
+          typeof res?.[PROD_TOKEN_KEY] === "string"
+            ? res[PROD_TOKEN_KEY].trim()
+            : "";
+        if (current !== cleaned) {
+          chrome.storage.local.remove(CLEAR_ON_SWITCH_KEYS, () => {
+            chrome.storage.local.set({ [PROD_TOKEN_KEY]: cleaned });
+          });
+        }
+      });
+    } catch {
+      // Ignore invalidated extension context errors.
+    }
+  }
+
   try {
-    syncTokenValue(window.localStorage.getItem(TOKEN_KEY));
+    const initialToken = window.localStorage.getItem(TOKEN_KEY);
+    if (typeof initialToken === "string" && initialToken.trim().length > 0) {
+      hadWebToken = true;
+      syncTokenValue(initialToken, false);
+    }
   } catch {
     // Ignore storage access errors.
   }
 
   window.addEventListener("storage", (event) => {
-    if (event.key === TOKEN_KEY) {
-      syncTokenValue(event.newValue);
+    if (event.key !== TOKEN_KEY) return;
+    const nextVal = typeof event.newValue === "string" ? event.newValue.trim() : "";
+    const oldVal = typeof event.oldValue === "string" ? event.oldValue.trim() : "";
+    if (nextVal) {
+      hadWebToken = true;
+      syncTokenValue(nextVal, false);
+    } else if (oldVal) {
+      hadWebToken = false;
+      syncTokenValue(null, true);
     }
   });
 
@@ -43,7 +89,15 @@
     if (!data || typeof data !== "object" || data.type !== "KHUDSE_SYNC_TOKEN") {
       return;
     }
-    syncTokenValue(data.token);
+    const nextVal = typeof data.token === "string" ? data.token.trim() : "";
+    if (nextVal) {
+      hadWebToken = true;
+      syncTokenValue(nextVal, false);
+      return;
+    }
+    if (hadWebToken) {
+      hadWebToken = false;
+      syncTokenValue(null, true);
+    }
   });
 })();
-

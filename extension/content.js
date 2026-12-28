@@ -184,8 +184,6 @@
       chrome.storage.local.get(
         {
           [VAULT_STORAGE_KEY]: {},
-          localSavedTotal: 0,
-          localPauseCount: 0,
         },
         (res) => {
           if (chrome.runtime.lastError) return;
@@ -195,15 +193,7 @@
             price: safePrice,
             vaultUntil: Date.now() + VAULT_DURATION_MS,
           };
-          const patch = { [VAULT_STORAGE_KEY]: cleaned };
-          if (safePrice > 0) {
-            patch.localSavedTotal =
-              Math.max(0, Math.round(Number(res?.localSavedTotal) || 0)) +
-              safePrice;
-            patch.localPauseCount =
-              Math.max(0, Math.round(Number(res?.localPauseCount) || 0)) + 1;
-          }
-          chrome.storage.local.set(patch);
+          chrome.storage.local.set({ [VAULT_STORAGE_KEY]: cleaned });
         }
       );
     } catch {

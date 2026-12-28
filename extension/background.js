@@ -2,7 +2,13 @@ const PROD_APP_URL = "https://khud-se.vercel.app";
 const PROD_API_BASE = "https://khud-se.onrender.com";
 const PROD_TOKEN_KEY = "authToken_prod";
 const LEGACY_TOKEN_KEY = "authToken";
-const POPUP_TIMEOUT_MS = 4000;
+const POPUP_CACHE_KEY = "popupCache";
+const LEGACY_STATS_KEYS = [
+  POPUP_CACHE_KEY,
+  "localSavedTotal",
+  "localPauseCount",
+];
+const POPUP_TIMEOUT_MS = 10000;
 
 function storageGet(area, defaults) {
   return new Promise((resolve) => {
@@ -140,11 +146,16 @@ async function resolveAuthAndPrefs() {
         return {
           token: existing,
           defaultLang: data?.user?.defaultLang || "en-IN",
+          defaultSpeaker: data?.user?.defaultSpeaker || null,
           voiceMode: data?.user?.voiceId ? "clone" : "bulbul",
         };
       }
       if (meRes.status === 401) {
-        chrome.storage.local.remove([PROD_TOKEN_KEY, LEGACY_TOKEN_KEY]);
+        chrome.storage.local.remove([
+          PROD_TOKEN_KEY,
+          LEGACY_TOKEN_KEY,
+          ...LEGACY_STATS_KEYS,
+        ]);
       }
     } catch {
       // Fall through to guest login if /me request fails.
@@ -161,34 +172,61 @@ async function resolveAuthAndPrefs() {
     );
   }
   const guestData = await guestRes.json();
+  chrome.storage.local.remove(LEGACY_STATS_KEYS);
   chrome.storage.local.set({ [PROD_TOKEN_KEY]: guestData.token });
   return {
     token: guestData.token,
     defaultLang: guestData?.user?.defaultLang || "en-IN",
+    defaultSpeaker: null,
     voiceMode: "bulbul",
   };
 }
 
-async function getPopupStatus() {
-  const local = await storageGet("local", {
-    localSavedTotal: 0,
-    localPauseCount: 0,
-  });
-  const localSaved = Math.max(0, Math.round(Number(local.localSavedTotal) || 0));
-  const localPauses = Math.max(0, Math.round(Number(local.localPauseCount) || 0));
-
-  const fallback = {
+function emptyPopupStatus(extra = {}) {
+  return {
     signedIn: false,
+    userName: null,
     hasClonedVoice: false,
-    savedTotal: localSaved,
-    pauseCount: localPauses,
+    savedTotal: 0,
+    pauseCount: 0,
     appUrl: PROD_APP_URL,
+    ...extra,
   };
+}
 
+function storageRemove(area, keys) {
+  return new Promise((resolve) => {
+    chrome.storage[area].remove(keys, () => {
+      resolve();
+    });
+  });
+}
+
+function storageSet(area, items) {
+  return new Promise((resolve) => {
+    chrome.storage[area].set(items, () => {
+      resolve();
+    });
+  });
+}
+
+async function getPopupStatus(retried = false) {
   const token = await getStoredProdToken();
   if (!token) {
-    return fallback;
+    await storageRemove("local", LEGACY_STATS_KEYS);
+    return emptyPopupStatus();
   }
+
+  const tokenPrefix = token.slice(-12);
+  const local = await storageGet("local", { [POPUP_CACHE_KEY]: null });
+  const cache = local[POPUP_CACHE_KEY];
+  const validCache =
+    cache &&
+    typeof cache === "object" &&
+    typeof cache.tokenPrefix === "string" &&
+    cache.tokenPrefix === tokenPrefix
+      ? cache
+      : null;
 
   try {
     const headers = { Authorization: `Bearer ${token}` };
@@ -203,35 +241,109 @@ async function getPopupStatus() {
       }).catch(() => null),
     ]);
 
-    if (!meRes.ok) {
-      return fallback;
+    // In-flight race guard: discard stale response if account switched mid-fetch.
+    const latestToken = await getStoredProdToken();
+    if (latestToken !== token) {
+      if (!retried) {
+        return getPopupStatus(true);
+      }
+      return emptyPopupStatus({ stale: true });
     }
+
+    if (meRes.status === 401) {
+      await storageRemove("local", [
+        PROD_TOKEN_KEY,
+        LEGACY_TOKEN_KEY,
+        ...LEGACY_STATS_KEYS,
+      ]);
+      return emptyPopupStatus();
+    }
+
+    if (!meRes.ok) {
+      if (validCache) {
+        return {
+          signedIn: Boolean(validCache.signedIn),
+          userName: validCache.userName || null,
+          hasClonedVoice: Boolean(validCache.hasClonedVoice),
+          savedTotal: Math.max(0, Math.round(Number(validCache.savedTotal) || 0)),
+          pauseCount: Math.max(0, Math.round(Number(validCache.pauseCount) || 0)),
+          stale: true,
+          appUrl: PROD_APP_URL,
+        };
+      }
+      return emptyPopupStatus({ stale: true });
+    }
+
     const meData = await meRes.json();
     const user = meData?.user;
-    let savedTotal = localSaved;
-    let pauseCount = localPauses;
+    const signedIn = Boolean(user && !user.isGuest);
+    const userName =
+      signedIn && typeof user?.name === "string" && user.name.trim()
+        ? user.name.trim()
+        : null;
+    const hasClonedVoice = Boolean(user?.voiceId);
 
     if (goalsRes && goalsRes.ok) {
       const goalsData = await goalsRes.json().catch(() => null);
       const apiSaved = Number(goalsData?.stats?.totalSaved);
       const apiPauses = Number(goalsData?.stats?.vaultedCount);
-      if (Number.isFinite(apiSaved) && apiSaved >= 0) {
-        savedTotal = Math.max(savedTotal, Math.round(apiSaved));
-      }
-      if (Number.isFinite(apiPauses) && apiPauses >= 0) {
-        pauseCount = Math.max(pauseCount, Math.round(apiPauses));
-      }
+      const savedTotal =
+        Number.isFinite(apiSaved) && apiSaved >= 0 ? Math.round(apiSaved) : 0;
+      const pauseCount =
+        Number.isFinite(apiPauses) && apiPauses >= 0 ? Math.round(apiPauses) : 0;
+
+      const freshCache = {
+        tokenPrefix,
+        userId: user?.id || null,
+        userName,
+        signedIn,
+        hasClonedVoice,
+        savedTotal,
+        pauseCount,
+      };
+      await storageSet("local", {
+        [POPUP_CACHE_KEY]: freshCache,
+        localSavedTotal: savedTotal,
+        localPauseCount: pauseCount,
+      });
+
+      return {
+        signedIn,
+        userName,
+        hasClonedVoice,
+        savedTotal,
+        pauseCount,
+        appUrl: PROD_APP_URL,
+      };
     }
 
+    // goalsRes failed or timed out: reuse matching-user cache counts only, never overwrite with 0.
     return {
-      signedIn: Boolean(user && !user.isGuest),
-      hasClonedVoice: Boolean(user?.voiceId),
-      savedTotal,
-      pauseCount,
+      signedIn,
+      userName,
+      hasClonedVoice,
+      savedTotal: validCache
+        ? Math.max(0, Math.round(Number(validCache.savedTotal) || 0))
+        : 0,
+      pauseCount: validCache
+        ? Math.max(0, Math.round(Number(validCache.pauseCount) || 0))
+        : 0,
+      stale: true,
       appUrl: PROD_APP_URL,
     };
   } catch {
-    return fallback;
+    if (validCache) {
+      return {
+        signedIn: Boolean(validCache.signedIn),
+        userName: validCache.userName || null,
+        hasClonedVoice: Boolean(validCache.hasClonedVoice),
+        savedTotal: Math.max(0, Math.round(Number(validCache.savedTotal) || 0)),
+        pauseCount: Math.max(0, Math.round(Number(validCache.pauseCount) || 0)),
+        stale: true,
+        appUrl: PROD_APP_URL,
+      };
+    }
+    return emptyPopupStatus({ stale: true });
   }
 }
 
@@ -241,15 +353,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg.type === "GET_POPUP_STATUS") {
     void getPopupStatus()
       .then((status) => sendResponse(status))
-      .catch(() =>
-        sendResponse({
-          signedIn: false,
-          hasClonedVoice: false,
-          savedTotal: 0,
-          pauseCount: 0,
-          appUrl: PROD_APP_URL,
-        })
-      );
+      .catch(() => sendResponse(emptyPopupStatus({ stale: true })));
     return true;
   }
 
@@ -262,6 +366,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           apiBase: PROD_API_BASE,
           token: auth.token,
           defaultLang: auth.defaultLang,
+          defaultSpeaker: auth.defaultSpeaker ?? null,
           voiceMode: auth.voiceMode,
         });
       } catch (err) {

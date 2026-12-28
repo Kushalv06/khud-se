@@ -14,6 +14,7 @@ const voiceDot = document.getElementById("voice-dot");
 const voiceLabel = document.getElementById("voice-label");
 const cloneLink = document.getElementById("clone-link");
 const impactText = document.getElementById("impact-text");
+const refreshStatusBtn = document.getElementById("refresh-status");
 const thresholdLabel = document.getElementById("threshold-label");
 const thresholdButtons = Array.from(
   document.querySelectorAll("#threshold-group button")
@@ -28,6 +29,7 @@ const snoozeBtn = document.getElementById("snooze-btn");
 
 let currentHost = null;
 let state = { ...DEFAULT_SETTINGS };
+let statusReqSeq = 0;
 
 function getSnoozeMinutesLeft() {
   const remaining = Number(state.snoozeUntil) - Date.now();
@@ -90,16 +92,23 @@ function render() {
 function renderStatus(status) {
   const hasClonedVoice = Boolean(status?.hasClonedVoice);
   const signedIn = Boolean(status?.signedIn);
+  const rawName = typeof status?.userName === "string" ? status.userName.trim() : "";
+  const firstName =
+    rawName && rawName.toLowerCase() !== "guest explorer"
+      ? rawName.split(/\s+/)[0]
+      : "";
   const savedTotal = Math.max(0, Math.round(Number(status?.savedTotal) || 0));
   const pauseCount = Math.max(0, Math.round(Number(status?.pauseCount) || 0));
+  const stale = Boolean(status?.stale);
 
   voiceDot.classList.toggle("active", hasClonedVoice || signedIn);
-  if (hasClonedVoice) {
+  if (signedIn) {
+    const voiceKind = hasClonedVoice ? "Cloned Voice" : "Default Voice";
+    voiceLabel.textContent = firstName ? `${firstName} · ${voiceKind}` : `Your ${voiceKind}`;
+    cloneLink.style.display = hasClonedVoice ? "none" : "inline";
+  } else if (hasClonedVoice) {
     voiceLabel.textContent = "Your Cloned Voice";
     cloneLink.style.display = "none";
-  } else if (signedIn) {
-    voiceLabel.textContent = "Default Voice";
-    cloneLink.style.display = "inline";
   } else {
     voiceLabel.textContent = "Default Voice (Guest)";
     cloneLink.style.display = "inline";
@@ -107,9 +116,46 @@ function renderStatus(status) {
 
   if (savedTotal > 0 || pauseCount > 0) {
     const pauseLabel = pauseCount === 1 ? "pause" : "pauses";
-    impactText.innerHTML = `<strong>₹${savedTotal.toLocaleString("en-IN")}</strong> saved · ${pauseCount} ${pauseLabel}`;
+    impactText.textContent = "";
+    const strong = document.createElement("strong");
+    strong.textContent = `₹${savedTotal.toLocaleString("en-IN")}`;
+    impactText.appendChild(strong);
+    impactText.appendChild(
+      document.createTextNode(
+        ` saved · ${pauseCount} ${pauseLabel}${stale ? " (offline)" : ""}`
+      )
+    );
+  } else if (stale) {
+    impactText.textContent = "Could not sync — tap refresh";
   } else {
     impactText.textContent = "Ready for your first pause";
+  }
+}
+
+function setRefreshing(active) {
+  if (!refreshStatusBtn) return;
+  refreshStatusBtn.classList.toggle("spinning", active);
+  refreshStatusBtn.disabled = active;
+}
+
+function fetchAndRenderStatus() {
+  const reqId = ++statusReqSeq;
+  setRefreshing(true);
+  try {
+    chrome.runtime.sendMessage({ type: "GET_POPUP_STATUS" }, (status) => {
+      if (reqId !== statusReqSeq) return;
+      setRefreshing(false);
+      if (chrome.runtime.lastError || !status) {
+        impactText.textContent = "Could not sync — tap refresh";
+        return;
+      }
+      renderStatus(status);
+    });
+  } catch {
+    if (reqId === statusReqSeq) {
+      setRefreshing(false);
+      impactText.textContent = "Could not sync — tap refresh";
+    }
   }
 }
 
@@ -149,21 +195,27 @@ chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
 });
 
 chrome.storage.local.get(
-  { localSavedTotal: 0, localPauseCount: 0 },
+  { authToken_prod: null, popupCache: null },
   (local) => {
-    renderStatus({
-      signedIn: false,
-      hasClonedVoice: false,
-      savedTotal: local?.localSavedTotal || 0,
-      pauseCount: local?.localPauseCount || 0,
-    });
+    const token =
+      typeof local?.authToken_prod === "string"
+        ? local.authToken_prod.trim()
+        : "";
+    const cache = local?.popupCache;
+    if (
+      token &&
+      cache &&
+      typeof cache === "object" &&
+      typeof cache.tokenPrefix === "string" &&
+      cache.tokenPrefix === token.slice(-12)
+    ) {
+      renderStatus(cache);
+    }
   }
 );
 
-chrome.runtime.sendMessage({ type: "GET_POPUP_STATUS" }, (status) => {
-  if (chrome.runtime.lastError || !status) return;
-  renderStatus(status);
-});
+fetchAndRenderStatus();
+refreshStatusBtn?.addEventListener("click", fetchAndRenderStatus);
 
 globalToggle.addEventListener("change", () => {
   save({ enabled: globalToggle.checked });
