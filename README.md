@@ -2,9 +2,9 @@
 
 KhudSe pauses impulse checkouts on Indian shopping and food apps and starts a live voice call with your own inner voice. You can talk it out in your own cloned voice across 12 Indian languages, or pick from 16 Bulbul v4 Flash voices across 9 languages (Assamese audio replies need cloned-voice mode).
 
-[Live Web App](https://khud-se.vercel.app) · [Backend Health Check](https://khud-se.onrender.com/api/health) · [Download Chrome Extension (.zip)](https://khud-se.vercel.app/khudse-extension.zip) · **Demo Video:** [Link to be added after recording]
+[Live Web App](https://khud-se.vercel.app) · [Backend Health Check](https://khud-se.onrender.com/api/health) · [Download Chrome Extension (.zip)](https://khud-se.vercel.app/khudse-extension.zip) · [Demo Video](https://drive.google.com/file/d/1vLnBWPjWfTT9yrouZ33e3FVvJKVjQ8UM/view?usp=drivesdk)
 
-*(Note: The backend runs on Render's free tier, so the very first request after a quiet period can take 20 to 40 seconds to wake up.)*
+*(Note: A cron job is set up to keep the Render free-tier backend awake, though in rare cases the very first request may still take around 30 seconds.)*
 
 ---
 
@@ -21,6 +21,21 @@ Late-night food cravings and flash sales happen in two taps before your brain ca
 3. You speak naturally in any of 12 Indian languages, and you can interrupt anytime. (Assamese audio replies need cloned-voice mode.)
 4. Behind the scenes, KhudSe checks your real need across 4 pillars (**Need**, **Reason**, **Clarity**, **Fit**), recalls similar past excuses, and factors in your scanned 7-day UPI bills.
 5. Genuine needs (like medicines or planned buys) unlock guilt-free. Impulses go into your **24h Cool-Off Vault** and credit toward your active savings goal.
+
+---
+
+## Voice Pipeline
+
+Every live call runs over a single WebSocket (`/ws/debate`), so listening, thinking, and speaking overlap instead of waiting for full turns (about `1.4s` median response time).
+
+- **Continuous Mic Streaming:** Your browser's `AudioWorklet` (`pcm-processor.js`) converts mic audio to 16 kHz mono Int16 PCM and streams small chunks straight to the server. An optional Focus High gate filters out background noise in loud rooms.
+- **STT, VAD & Language Switch:** The server feeds those chunks into a live **Saaras v4** WebSocket. Saaras returns speech start/end events, live partials, and `transcript.final`. On each final transcript, KhudSe detects language switches and code-mixing (like Hinglish or Kanglish) across 12 languages and updates TTS on the fly.
+- **Parallel Scoring & Memory:** On every `transcript.final`, two jobs fire together:
+  - **Sarvam Prism (`sarvam-prism`)** scores your reply on **Need**, **Reason**, **Clarity**, and **Fit** (capped at `2.5s` so a slow call never causes dead air).
+  - **EmbeddingGemma 2** runs in the background without blocking the reply, pulling similar past excuses to pair with your active savings goal and 7-day scanned UPI bills (loaded at call start).
+- **Mood-Aware Streaming Reply:** **Gemma 4** (`gemma4` via Token Factory `/v2`, configured via `DEBATE_CHAT_MODEL`; `sarvam-105b-conversations` is the default if unset) streams the response over SSE, starting with a mood tag (`CALM`, `SKEPTICAL`, or `URGENT`) to shape voice pace and energy. Instead of waiting for the full text, each finished sentence (or the first 35-character clause in Bulbul mode) goes straight to TTS while the rest generates.
+- **Low-Latency Audio Playback:** A persistent TTS WebSocket streams 24 kHz `linear16` PCM audio straight to `PcmPlayer`. It uses either **Bulbul v4 Flash** (11 supported languages: 9 with dedicated speakers, fallback speaker for Malayalam and Odia, English fallback for Assamese) or **Sarvam Voice Cloning** (`enable_pretts: true`, all 12 languages including Assamese).
+- **Instant Barge-In:** If you start talking while the AI is still speaking or generating, Saaras fires `vad.speech_start`. The server sends `interrupt` (`1 ms` p50), drops leftover text and audio from the old turn, and the browser cuts playback immediately.
 
 ---
 
@@ -44,9 +59,9 @@ Late-night food cravings and flash sales happen in two taps before your brain ca
 | **Saaras v4** | Realtime streaming speech-to-text, VAD, and mid-call language detection across 12 languages |
 | **Bulbul v4 Flash** | Low-latency streaming voice synthesis with 16 selectable Indian speakers across 9 languages (fallback speaker for Malayalam and Odia) |
 | **Sarvam Voice Cloning** | 12-second zero-shot cloning so your inner voice sounds like you across 12 Indian languages |
-| **Sarvam 105B (`sarvam-105b-conversations`)** | Conversational inner-voice responses and dynamic voice-cloning scripts |
+| **Token Factory (`gemma4`)** | Live conversational inner-voice replies over `/v2` streaming SSE (configured via `DEBATE_CHAT_MODEL`) |
+| **Sarvam 105B (`sarvam-105b-conversations`)** | Dynamic voice-cloning scripts, goal-dictation fallback, and default reply model when `DEBATE_CHAT_MODEL` is unset |
 | **Sarvam Prism** | Real-time 4-pillar need vs impulse evaluation on every turn |
-| **Token Factory (optional)** | Optional `/v2` inference backend (for example `gemma4` or `deepseekv4.1-flash-1017-interactive`) when configured via env vars |
 | **Sarvam Dictate** | Multilingual voice dictation to create savings goals hands-free |
 | **Sarvam Document AI** | OCR extraction of merchant name, category, and ₹ amount from UPI screenshots and bills |
 | **EmbeddingGemma 2 (via Sarvam API)** | Vector embeddings for recalling similar past calls and excuses |
