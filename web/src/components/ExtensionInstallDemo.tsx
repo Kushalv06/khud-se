@@ -803,7 +803,7 @@ export function ExtensionInstallDemo({
                                   KhudSe - Your Inner Voice
                                 </p>
                                 <span className="font-mono text-[9.5px] text-[#8FA59E]">
-                                  1.5.0
+                                  1.6.0
                                 </span>
                               </div>
                               <p className="mt-1 line-clamp-2 text-[9.5px] leading-relaxed text-[#9CB2AA]">
