@@ -15,7 +15,7 @@
     return;
   }
 
-  const TOKEN_KEY = "future_me_token";
+  const TOKEN_KEY = "khudse_token";
   const PROD_TOKEN_KEY = "authToken_prod";
   const CLEAR_ON_LOGOUT_KEYS = [
     PROD_TOKEN_KEY,

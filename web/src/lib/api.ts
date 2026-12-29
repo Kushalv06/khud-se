@@ -2,7 +2,7 @@ export const API_BASE = (
   import.meta.env.VITE_API_URL ?? "http://localhost:4000"
 ).replace(/\/+$/, "");
 export const WS_BASE = API_BASE.replace(/^http/i, "ws");
-export const TOKEN_STORAGE_KEY = "future_me_token";
+export const TOKEN_STORAGE_KEY = "khudse_token";
 
 export interface UserProfile {
   id: string;
