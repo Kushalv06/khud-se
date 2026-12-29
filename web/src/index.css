@@ -96,14 +96,28 @@
 }
 
 /* Smooth radial light-wave theme transition */
+.theme-transitioning *,
+.theme-transitioning *::before,
+.theme-transitioning *::after {
+  transition: none !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+.theme-transitioning .paper-grain {
+  opacity: 0 !important;
+}
+
 ::view-transition-old(root),
 ::view-transition-new(root) {
   animation: none;
   mix-blend-mode: normal;
+  pointer-events: none;
 }
 
 ::view-transition-new(root) {
   z-index: 9999;
+  will-change: clip-path;
 }
 
 /* Custom subtle scrollbars */
@@ -142,6 +156,7 @@
   background-repeat: repeat;
   background-size: 200px 200px;
   opacity: 0.025;
+  transform: translateZ(0);
 }
 
 .dark .paper-grain {

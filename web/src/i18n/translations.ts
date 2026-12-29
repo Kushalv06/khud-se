@@ -214,7 +214,7 @@ export const TRANSLATIONS: Record<UiLang, Translations> = {
       badge: "Ready · MV3",
       title: "Use KhudSe on any checkout page.",
       subtitle:
-        "Download the zip, unzip once, and load it in Chrome in under 30 seconds. Works on Amazon, Flipkart, Meesho, Swiggy & more.",
+        "Download the zip, unzip once, and load it in Chrome in under 30 seconds. Works on Amazon, Flipkart, Meesho, Zomato & more.",
       replay: "Replay install steps",
       step1: "Download & unzip",
       step2: "Extensions",
@@ -321,7 +321,7 @@ export const TRANSLATIONS: Record<UiLang, Translations> = {
       badge: "तैयार · MV3",
       title: "किसी भी चेकआउट पेज पर KhudSe चलाएँ।",
       subtitle:
-        "ज़िप डाउनलोड करें, एक बार अनज़िप करें और 30 सेकंड में Chrome में लोड करें। Amazon, Flipkart, Meesho, Swiggy वग़ैरह पर चलता है।",
+        "ज़िप डाउनलोड करें, एक बार अनज़िप करें और 30 सेकंड में Chrome में लोड करें। Amazon, Flipkart, Meesho, Zomato वग़ैरह पर चलता है।",
       replay: "इंस्टॉल स्टेप्स फिर देखें",
       step1: "डाउनलोड और अनज़िप",
       step2: "Extensions",
@@ -428,7 +428,7 @@ export const TRANSLATIONS: Record<UiLang, Translations> = {
       badge: "ಸಿದ್ಧ · MV3",
       title: "ಯಾವುದೇ ಚೆಕೌಟ್ ಪೇಜ್‌ನಲ್ಲಿ KhudSe ಬಳಸಿ.",
       subtitle:
-        "zip ಡೌನ್‌ಲೋಡ್ ಮಾಡಿ, ಒಮ್ಮೆ unzip ಮಾಡಿ, 30 ಸೆಕೆಂಡ್‌ನಲ್ಲಿ Chrome ಗೆ ಲೋಡ್ ಮಾಡಿ. Amazon, Flipkart, Meesho, Swiggy ನಲ್ಲಿ ಕೆಲಸ ಮಾಡುತ್ತದೆ.",
+        "zip ಡೌನ್‌ಲೋಡ್ ಮಾಡಿ, ಒಮ್ಮೆ unzip ಮಾಡಿ, 30 ಸೆಕೆಂಡ್‌ನಲ್ಲಿ Chrome ಗೆ ಲೋಡ್ ಮಾಡಿ. Amazon, Flipkart, Meesho, Zomato ಮತ್ತು ಇನ್ನಷ್ಟು ಸೈಟ್‌ಗಳಲ್ಲಿ ಕೆಲಸ ಮಾಡುತ್ತದೆ.",
       replay: "ಸ್ಟೆಪ್ಸ್ ಮತ್ತೆ ನೋಡಿ",
       step1: "ಡೌನ್‌ಲೋಡ್ & unzip",
       step2: "Extensions",
@@ -535,7 +535,7 @@ export const TRANSLATIONS: Record<UiLang, Translations> = {
       badge: "தயார் · MV3",
       title: "எந்த செக்கவுட் பக்கத்திலும் KhudSe பயன்படுத்துங்கள்.",
       subtitle:
-        "zip பதிவிறக்கி, ஒருமுறை unzip செய்து, 30 வினாடிகளில் Chrome-இல் ஏற்றவும். Amazon, Flipkart, Meesho, Swiggy-இல் வேலை செய்யும்.",
+        "zip பதிவிறக்கி, ஒருமுறை unzip செய்து, 30 வினாடிகளில் Chrome-இல் ஏற்றவும். Amazon, Flipkart, Meesho, Zomato மற்றும் பலவற்றில் வேலை செய்யும்.",
       replay: "வழியை மீண்டும் பார்க்க",
       step1: "பதிவிறக்கி unzip",
       step2: "Extensions",
@@ -642,7 +642,7 @@ export const TRANSLATIONS: Record<UiLang, Translations> = {
       badge: "సిద్ధం · MV3",
       title: "ఏ చెకౌట్ పేజీలోనైనా KhudSe వాడండి.",
       subtitle:
-        "zip డౌన్‌లోడ్ చేసి, ఒకసారి unzip చేసి, 30 సెకన్లలో Chrome లో లోడ్ చేయండి. Amazon, Flipkart, Meesho, Swiggy లో పనిచేస్తుంది.",
+        "zip డౌన్‌లోడ్ చేసి, ఒకసారి unzip చేసి, 30 సెకన్లలో Chrome లో లోడ్ చేయండి. Amazon, Flipkart, Meesho, Zomato మరియు మరిన్నింటిలో పనిచేస్తుంది.",
       replay: "స్టెప్స్ మళ్లీ చూడండి",
       step1: "డౌన్‌లోడ్ & unzip",
       step2: "Extensions",

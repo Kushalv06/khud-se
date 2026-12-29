@@ -3,6 +3,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useRef,
   useState,
   type ReactNode,
 } from "react";
@@ -14,6 +15,7 @@ const THEME_STORAGE_KEY = "khudse_theme";
 
 interface ViewTransitionLike {
   ready: Promise<void>;
+  finished?: Promise<void>;
 }
 
 type DocumentWithViewTransition = Omit<Document, "startViewTransition"> & {
@@ -57,10 +59,21 @@ function applyThemeToDom(mode: ThemeMode): void {
 
 export function ThemeProvider({ children }: { children: ReactNode }) {
   const [theme, setTheme] = useState<ThemeMode>(readInitialTheme);
+  const transitionIdRef = useRef(0);
+  const cleanupTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     applyThemeToDom(theme);
   }, [theme]);
+
+  useEffect(() => {
+    return () => {
+      if (cleanupTimerRef.current !== null) {
+        window.clearTimeout(cleanupTimerRef.current);
+      }
+      document.documentElement.classList.remove("theme-transitioning");
+    };
+  }, []);
 
   const toggleTheme = useCallback(
     (origin?: { x: number; y: number }) => {
@@ -76,6 +89,21 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
         return;
       }
 
+      const root = document.documentElement;
+      const myId = ++transitionIdRef.current;
+      if (cleanupTimerRef.current !== null) {
+        window.clearTimeout(cleanupTimerRef.current);
+      }
+
+      const finishCleanup = () => {
+        if (transitionIdRef.current !== myId) return;
+        if (cleanupTimerRef.current !== null) {
+          window.clearTimeout(cleanupTimerRef.current);
+          cleanupTimerRef.current = null;
+        }
+        root.classList.remove("theme-transitioning");
+      };
+
       const x = origin?.x ?? window.innerWidth - 64;
       const y = origin?.y ?? 32;
       const endRadius = Math.hypot(
@@ -83,16 +111,20 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
         Math.max(y, window.innerHeight - y)
       );
 
+      // Freeze competing CSS transitions and heavy blurs during the snapshot wipe
+      root.classList.add("theme-transitioning");
+      cleanupTimerRef.current = window.setTimeout(finishCleanup, 900);
+
       const transition = doc.startViewTransition(() => {
+        applyThemeToDom(next);
         flushSync(() => {
           setTheme(next);
         });
-        applyThemeToDom(next);
       });
 
       transition.ready
         .then(() => {
-          document.documentElement.animate(
+          const anim = root.animate(
             {
               clipPath: [
                 `circle(0px at ${x}px ${y}px)`,
@@ -100,15 +132,18 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
               ],
             },
             {
-              duration: 580,
+              duration: 460,
               easing: "cubic-bezier(0.22, 1, 0.36, 1)",
               pseudoElement: "::view-transition-new(root)",
             }
           );
+          anim.onfinish = finishCleanup;
         })
         .catch(() => {
-          // Ignore interrupted view transitions.
+          finishCleanup();
         });
+
+      transition.finished?.finally(finishCleanup).catch(finishCleanup);
     },
     [theme]
   );

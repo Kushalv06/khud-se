@@ -16,7 +16,7 @@ Late-night food cravings and flash sales happen in two taps before your brain ca
 
 ## How It Works
 
-1. You click **Buy Now** or **Place Order** on Amazon, Flipkart, Meesho, Swiggy, or the built-in web Playground.
+1. You click **Buy Now** or **Place Order** on Amazon, Flipkart, Meesho, Zomato, and more, or the built-in web Playground.
 2. KhudSe pauses the checkout and opens a live two-way voice call right over the page.
 3. You speak naturally in any of 12 Indian languages, and you can interrupt anytime.
 4. Behind the scenes, KhudSe checks your real need across 4 pillars (**Need**, **Reason**, **Clarity**, **Fit**), recalls similar past excuses, and factors in your scanned 7-day UPI bills.

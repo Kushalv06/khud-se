@@ -1166,7 +1166,7 @@ export default function App() {
   }
 
   return (
-    <div className="relative min-h-screen overflow-x-clip bg-[var(--bg-canvas)] text-[var(--text-primary)] transition-colors duration-300">
+    <div className="relative min-h-screen overflow-x-clip bg-[var(--bg-canvas)] text-[var(--text-primary)]">
       {/* Subtle global paper grain */}
       <div
         className="paper-grain pointer-events-none fixed inset-0 z-0"
