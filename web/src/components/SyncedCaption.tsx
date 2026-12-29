@@ -363,11 +363,11 @@ export function UserLiveCaption({ text, isPartial }: UserLiveCaptionProps) {
 
   return (
     <p
-      className={`max-w-lg md:max-w-2xl lg:max-w-4xl text-sm transition-colors duration-300 ${
-        isPartial ? "text-white/80" : "text-white/60"
+      className={`max-w-xl text-[15px] leading-relaxed transition-colors duration-300 sm:text-[17px] md:max-w-2xl md:text-[18px] lg:max-w-4xl ${
+        isPartial ? "text-white/90" : "text-white/75"
       }`}
     >
-      <span className="text-white/45">You: </span>
+      <span className="text-white/50">You: </span>
       <span className={`transition-all duration-300 ${isPartial ? "italic" : ""}`}>
         “
         {tokens.map((tok, idx) => (

@@ -1,8 +1,8 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { AiMood, PcmPlayer } from "../lib/pcmPlayer";
 import { VoiceOrbCanvas } from "./VoiceOrbCanvas";
 import { AiSyncedCaption, UserLiveCaption } from "./SyncedCaption";
-import { LiquidBlobMeter, LiveEnergyBar } from "./LiveEnergyBar";
+import { LiquidBlobMeter, LiveEnergyBar, LiveVoiceBars } from "./LiveEnergyBar";
 import {
   CheckCircleIcon,
   CloseIcon,
@@ -152,6 +152,8 @@ export function LiveCallOverlay({
 }: LiveCallOverlayProps) {
   const [showTranscript, setShowTranscript] = useState(false);
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
+  const [captionOverflowing, setCaptionOverflowing] = useState(false);
+  const aiCaptionRef = useRef<HTMLDivElement | null>(null);
   const [viewportHeight, setViewportHeight] = useState(() =>
     typeof window !== "undefined" ? window.innerHeight : 800
   );
@@ -162,14 +164,38 @@ export function LiveCallOverlay({
     return () => window.removeEventListener("resize", onResize);
   }, []);
 
+  // Keep the AI caption capped at 3 lines while auto-scrolling so live spoken words stay visible
+  useEffect(() => {
+    const el = aiCaptionRef.current;
+    if (!el || !isOpen) {
+      setCaptionOverflowing(false);
+      return;
+    }
+
+    const syncScroll = () => {
+      const overflows = el.scrollHeight > el.clientHeight + 4;
+      setCaptionOverflowing((prev) => (prev === overflows ? prev : overflows));
+      el.scrollTop = overflows ? el.scrollHeight : 0;
+    };
+
+    syncScroll();
+    const mo = new MutationObserver(syncScroll);
+    mo.observe(el, { childList: true, characterData: true, subtree: true });
+    window.addEventListener("resize", syncScroll);
+    return () => {
+      mo.disconnect();
+      window.removeEventListener("resize", syncScroll);
+    };
+  }, [isOpen]);
+
   const orbSize =
     viewportHeight < 640
-      ? 108
+      ? 98
       : viewportHeight < 740
-        ? 136
+        ? 122
         : viewportHeight < 860
-          ? 164
-          : 192;
+          ? 146
+          : 168;
 
   useEffect(() => {
     if (!isOpen) {
@@ -309,10 +335,10 @@ export function LiveCallOverlay({
         </div>
       </div>
 
-      {/* Center stage: pinned outer scroll wrapper with inner flex centering */}
-      <div className="min-h-0 w-full max-w-6xl overflow-y-auto overscroll-contain no-scrollbar py-2">
-        <div className="flex min-h-full flex-col items-center justify-center gap-3 sm:gap-4">
-          <div className="relative flex shrink-0 items-center justify-center">
+      {/* Center stage: orb, live bars, and bounded 3-line captions balanced in the optical center */}
+      <div className="min-h-0 w-full max-w-7xl overflow-y-auto overscroll-contain no-scrollbar py-2">
+        <div className="flex min-h-full flex-col items-center justify-center gap-3 pt-2 sm:gap-4 sm:pt-4">
+          <div className="relative -my-2 flex shrink-0 items-center justify-center sm:-my-3">
             <VoiceOrbCanvas
               mode="call"
               mood={currentMood}
@@ -324,10 +350,32 @@ export function LiveCallOverlay({
             />
           </div>
 
+          <LiveVoiceBars
+            isAiSpeaking={isAiSpeaking}
+            isUserSpeaking={isUserSpeaking}
+            micAnalyserRef={micAnalyserRef}
+            micMuted={micMuted}
+            mood={currentMood}
+            playerRef={playerRef}
+          />
+
           {/* Live captions remain mounted even after verdict so users can keep chatting */}
-          <div className="flex min-h-[64px] w-full flex-col items-center justify-center gap-2.5 px-2 text-center sm:min-h-[84px] sm:px-6">
-            <div className="w-full px-2 py-1">
-              <p className="mx-auto w-full max-w-xl text-balance font-serif text-[21px] leading-[1.28] tracking-[-0.01em] text-[#FCFBF9] sm:text-[26px] md:max-w-3xl lg:max-w-4xl lg:text-[32px] xl:max-w-5xl">
+          <div className="flex min-h-[60px] w-full flex-col items-center justify-center gap-2 px-2 text-center sm:min-h-[76px] sm:px-6">
+            <div
+              ref={aiCaptionRef}
+              style={
+                captionOverflowing
+                  ? {
+                      maskImage:
+                        "linear-gradient(to bottom, transparent 0%, black 26%)",
+                      WebkitMaskImage:
+                        "linear-gradient(to bottom, transparent 0%, black 26%)",
+                    }
+                  : undefined
+              }
+              className="max-h-[4.08em] w-full overflow-y-auto overscroll-contain no-scrollbar px-2 text-[20px] leading-[1.32] sm:text-[24px] lg:text-[28px] xl:text-[30px]"
+            >
+              <p className="mx-auto w-full max-w-2xl text-balance font-serif tracking-[-0.01em] text-[#FCFBF9] sm:max-w-3xl lg:max-w-5xl xl:max-w-6xl">
                 {latestAi ? (
                   <AiSyncedCaption
                     entry={latestAi}
@@ -344,10 +392,12 @@ export function LiveCallOverlay({
             </div>
 
             {captionUserText && (
-              <UserLiveCaption
-                text={captionUserText}
-                isPartial={Boolean(userPartial.trim())}
-              />
+              <div className="flex max-h-[3.5em] w-full justify-center overflow-y-auto no-scrollbar">
+                <UserLiveCaption
+                  text={captionUserText}
+                  isPartial={Boolean(userPartial.trim())}
+                />
+              </div>
             )}
 
             {messages.length > 1 && (
@@ -411,72 +461,72 @@ export function LiveCallOverlay({
               )}
             </div>
           )}
-
-          {/* Cardless live voice line + organic rising-liquid awareness blobs */}
-          <div className="flex w-full max-w-md flex-col items-center gap-3.5 pt-1 sm:max-w-lg lg:max-w-xl">
-            <LiveEnergyBar
-              mood={currentMood}
-              progress={score}
-              threshold={targetThreshold}
-              isAiSpeaking={isAiSpeaking}
-              isUserSpeaking={isUserSpeaking}
-              playerRef={playerRef}
-              micAnalyserRef={micAnalyserRef}
-            />
-
-            <div
-              className="flex w-full items-center justify-between px-4 sm:px-8"
-              aria-label="Conversation depth"
-            >
-              <LiquidBlobMeter
-                mood={currentMood}
-                label="Need"
-                description="How genuinely important or needed this item is"
-                value={breakdown.realWorldNeed}
-                variant={0}
-              />
-              <LiquidBlobMeter
-                mood={currentMood}
-                label="Reason"
-                description="Giving yourself a clear, honest reason"
-                value={breakdown.clearReasoning}
-                variant={1}
-              />
-              <LiquidBlobMeter
-                mood={currentMood}
-                label="Clarity"
-                description="Intentional choice rather than impulse or FOMO"
-                value={breakdown.consciousChoice}
-                variant={2}
-              />
-              <LiquidBlobMeter
-                mood={currentMood}
-                label="Fit"
-                description="How well this fits your budget and priorities"
-                value={breakdown.goalAndBudgetFit}
-                variant={3}
-              />
-            </div>
-
-            {recalledMemories.length > 0 && (
-              <div className="flex flex-wrap items-center justify-center gap-3 pt-1 text-[11px] text-[#A7F3D0]/80">
-                {recalledMemories.map((match, idx) => (
-                  <span
-                    key={`${match.item}-${idx}`}
-                    className="inline-flex items-center gap-1.5"
-                  >
-                    <SparkMemoryIcon className="h-3 w-3 shrink-0 text-[#34D399]" />
-                    <span>Remembers “{match.item}”</span>
-                  </span>
-                ))}
-              </div>
-            )}
-          </div>
         </div>
       </div>
 
-      {/* Bottom action dock */}
-      <div className="flex shrink-0 items-center gap-3.5 pt-2">
+      {/* Bottom dock: awareness meters lifted cleanly above action buttons */}
+      <div className="flex w-full max-w-6xl shrink-0 flex-col items-center gap-6 pb-[max(1.25rem,env(safe-area-inset-bottom))] pt-2 sm:gap-9 sm:pb-6">
+        <div className="flex w-full max-w-md flex-col items-center gap-2.5 sm:max-w-lg lg:max-w-xl">
+          <LiveEnergyBar
+            mood={currentMood}
+            progress={score}
+            threshold={targetThreshold}
+            isAiSpeaking={isAiSpeaking}
+            isUserSpeaking={isUserSpeaking}
+            playerRef={playerRef}
+            micAnalyserRef={micAnalyserRef}
+          />
+
+          <div
+            className="flex w-full items-center justify-between px-4 sm:px-8"
+            aria-label="Conversation depth"
+          >
+            <LiquidBlobMeter
+              mood={currentMood}
+              label="Need"
+              description="How genuinely important or needed this item is"
+              value={breakdown.realWorldNeed}
+              variant={0}
+            />
+            <LiquidBlobMeter
+              mood={currentMood}
+              label="Reason"
+              description="Giving yourself a clear, honest reason"
+              value={breakdown.clearReasoning}
+              variant={1}
+            />
+            <LiquidBlobMeter
+              mood={currentMood}
+              label="Clarity"
+              description="Intentional choice rather than impulse or FOMO"
+              value={breakdown.consciousChoice}
+              variant={2}
+            />
+            <LiquidBlobMeter
+              mood={currentMood}
+              label="Fit"
+              description="How well this fits your budget and priorities"
+              value={breakdown.goalAndBudgetFit}
+              variant={3}
+            />
+          </div>
+
+          {recalledMemories.length > 0 && (
+            <div className="flex flex-wrap items-center justify-center gap-3 pt-0.5 text-[11px] text-[#A7F3D0]/80">
+              {recalledMemories.map((match, idx) => (
+                <span
+                  key={`${match.item}-${idx}`}
+                  className="inline-flex items-center gap-1.5"
+                >
+                  <SparkMemoryIcon className="h-3 w-3 shrink-0 text-[#34D399]" />
+                  <span>Remembers “{match.item}”</span>
+                </span>
+              ))}
+            </div>
+          )}
+        </div>
+
+        <div className="flex items-center gap-3.5">
         {onToggleMute && (
           <button
             type="button"
@@ -527,12 +577,13 @@ export function LiveCallOverlay({
         >
           <PhoneOffIcon className="h-5 w-5" />
         </button>
+        </div>
       </div>
 
-      {/* Roomy conversation transcript drawer (uses full laptop width comfortably) */}
+      {/* Roomy conversation transcript drawer (clears pinned meters + buttons) */}
       {showTranscript && (
         <div
-          className="fixed inset-x-4 bottom-24 z-50 mx-auto max-h-80 w-auto max-w-xl overflow-y-auto rounded-2xl border border-white/12 bg-[#111419]/95 p-6 shadow-2xl backdrop-blur-xl sm:inset-x-8 md:max-w-3xl lg:max-w-4xl xl:max-w-5xl animate-caption-rise"
+          className="fixed inset-x-4 bottom-[248px] z-50 mx-auto max-h-72 w-auto max-w-xl overflow-y-auto rounded-2xl border border-white/12 bg-[#111419]/95 p-6 shadow-2xl backdrop-blur-xl sm:inset-x-8 sm:bottom-[264px] md:max-w-3xl lg:max-w-4xl xl:max-w-5xl animate-caption-rise"
           role="region"
           aria-label="Full call transcript"
         >

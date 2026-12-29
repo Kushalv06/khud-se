@@ -10,6 +10,7 @@ export interface VoiceOrbCanvasProps {
   micAnalyserRef?: MutableRefObject<AnalyserNode | null>;
   isAiSpeaking: boolean;
   isUserSpeaking: boolean;
+  lookTarget?: { x: number; y: number } | null;
   size?: number;
   className?: string;
 }
@@ -118,6 +119,7 @@ export function VoiceOrbCanvas({
   micAnalyserRef,
   isAiSpeaking,
   isUserSpeaking,
+  lookTarget = null,
   size = 250,
   className = "",
 }: VoiceOrbCanvasProps) {
@@ -132,6 +134,7 @@ export function VoiceOrbCanvas({
     micAnalyserRef,
     isAiSpeaking,
     isUserSpeaking,
+    lookTarget,
   });
   stateRef.current = {
     mode,
@@ -142,13 +145,14 @@ export function VoiceOrbCanvas({
     micAnalyserRef,
     isAiSpeaking,
     isUserSpeaking,
+    lookTarget,
   };
 
   // Global mouse target normalized to -1..1 relative to the orb center
   const pointerTargetRef = useRef({ x: 0, y: 0 });
 
   useEffect(() => {
-    if (mode !== "hero") {
+    if (mode !== "hero" || lookTarget) {
       pointerTargetRef.current = { x: 0, y: 0 };
       return;
     }
@@ -177,7 +181,7 @@ export function VoiceOrbCanvas({
       window.removeEventListener("pointermove", handlePointerMove);
       document.removeEventListener("pointerleave", handlePointerLeave);
     };
-  }, [mode]);
+  }, [mode, lookTarget]);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -268,10 +272,18 @@ export function VoiceOrbCanvas({
           : Math.max(liveAiLevel, liveMicLevel) * 0.5;
       energy = lerp(energy, rawEnergy, Math.min(1, dt * 10));
 
-      // Cursor tracking on the homepage; during a live call the orb stays focused straight at you
+      // Fixed lookTarget (e.g. parked Hero corner orb) wins over cursor tracking; calls stay centered
       const trackRate = Math.min(1, dt * 6.5);
-      const targetLookX = s.mode === "hero" ? pointerTargetRef.current.x : 0;
-      const targetLookY = s.mode === "hero" ? pointerTargetRef.current.y : 0;
+      const targetLookX = s.lookTarget
+        ? s.lookTarget.x
+        : s.mode === "hero"
+          ? pointerTargetRef.current.x
+          : 0;
+      const targetLookY = s.lookTarget
+        ? s.lookTarget.y
+        : s.mode === "hero"
+          ? pointerTargetRef.current.y
+          : 0;
       lookX = lerp(lookX, targetLookX, trackRate);
       lookY = lerp(lookY, targetLookY, trackRate);
 

@@ -481,3 +481,159 @@ export function LiquidBlobMeter({
     </div>
   );
 }
+
+const LIVE_BAR_WEIGHTS = [
+  0.42, 0.72, 0.56, 0.92, 0.68, 1.0, 0.82, 0.96, 0.66, 0.88, 0.54, 0.76, 0.44,
+  0.6,
+] as const;
+
+interface LiveVoiceBarsProps {
+  mood: AiMood;
+  isAiSpeaking: boolean;
+  isUserSpeaking: boolean;
+  micMuted?: boolean;
+  playerRef: MutableRefObject<PcmPlayer | null>;
+  micAnalyserRef: MutableRefObject<AnalyserNode | null>;
+}
+
+export function LiveVoiceBars({
+  mood,
+  isAiSpeaking,
+  isUserSpeaking,
+  micMuted = false,
+  playerRef,
+  micAnalyserRef,
+}: LiveVoiceBarsProps) {
+  const barRefs = useRef<Array<HTMLSpanElement | null>>([]);
+  const micBufferRef = useRef<Uint8Array<ArrayBuffer> | null>(null);
+  const stateRef = useRef({
+    isAiSpeaking,
+    isUserSpeaking,
+    micMuted,
+    playerRef,
+    micAnalyserRef,
+  });
+  stateRef.current = {
+    isAiSpeaking,
+    isUserSpeaking,
+    micMuted,
+    playerRef,
+    micAnalyserRef,
+  };
+
+  useEffect(() => {
+    const reducedMotion = window.matchMedia(
+      "(prefers-reduced-motion: reduce)"
+    ).matches;
+
+    if (reducedMotion) {
+      barRefs.current.forEach((el, idx) => {
+        if (!el) return;
+        const w = LIVE_BAR_WEIGHTS[idx] ?? 0.5;
+        el.style.transform = `scaleY(${(0.24 + w * 0.25).toFixed(3)})`;
+      });
+      return;
+    }
+
+    let rafId = 0;
+    let lastTs = performance.now();
+    let t = 0;
+    let smoothLevel = 0.08;
+
+    const tick = (now: number) => {
+      const dt = Math.min(0.05, (now - lastTs) / 1000);
+      lastTs = now;
+      t += dt;
+
+      const s = stateRef.current;
+      const aiLevel = s.playerRef.current?.getAudioLevel() ?? 0;
+
+      let micLevel = 0;
+      const analyser = s.micAnalyserRef.current;
+      if (analyser && !s.micMuted) {
+        if (
+          !micBufferRef.current ||
+          micBufferRef.current.length !== analyser.fftSize
+        ) {
+          micBufferRef.current = new Uint8Array(
+            new ArrayBuffer(analyser.fftSize)
+          );
+        }
+        analyser.getByteTimeDomainData(micBufferRef.current);
+        let sum = 0;
+        const buf = micBufferRef.current;
+        for (let i = 0; i < buf.length; i += 1) {
+          const n = (buf[i] - 128) / 128;
+          sum += n * n;
+        }
+        micLevel = Math.max(0, Math.min(1, Math.sqrt(sum / buf.length) * 3.8));
+      }
+
+      const rawTarget = s.micMuted
+        ? 0.04
+        : s.isUserSpeaking
+          ? Math.max(micLevel, 0.34)
+          : s.isAiSpeaking
+            ? Math.max(aiLevel, 0.32)
+            : Math.max(aiLevel, micLevel) * 0.35 + 0.08;
+
+      smoothLevel += (rawTarget - smoothLevel) * Math.min(1, dt * 14);
+
+      const active = (s.isAiSpeaking || s.isUserSpeaking) && !s.micMuted;
+      for (let i = 0; i < LIVE_BAR_WEIGHTS.length; i += 1) {
+        const el = barRefs.current[i];
+        if (!el) continue;
+        const weight = LIVE_BAR_WEIGHTS[i];
+        const wave = active
+          ? 0.5 +
+            0.5 * Math.sin(t * 9.5 + i * 0.72) * 0.65 +
+            0.35 * (0.5 + 0.5 * Math.cos(t * 14.2 - i * 1.15))
+          : 0.5 + 0.5 * Math.sin(t * 2.2 + i * 0.5);
+        const scale = Math.max(
+          0.14,
+          Math.min(1, 0.14 + smoothLevel * weight * (0.45 + wave * 0.85))
+        );
+        el.style.transform = `scaleY(${scale.toFixed(3)})`;
+      }
+
+      rafId = window.requestAnimationFrame(tick);
+    };
+
+    rafId = window.requestAnimationFrame(tick);
+    return () => window.cancelAnimationFrame(rafId);
+  }, []);
+
+  const barColorClass = micMuted
+    ? "bg-white/20"
+    : isUserSpeaking
+      ? "bg-[#38BDF8]"
+      : isAiSpeaking
+        ? mood === "URGENT"
+          ? "bg-[#FB7185]"
+          : mood === "SKEPTICAL"
+            ? "bg-[#60A5FA]"
+            : "bg-[#34D399]"
+        : mood === "URGENT"
+          ? "bg-[#FB7185]/35"
+          : mood === "SKEPTICAL"
+            ? "bg-[#60A5FA]/35"
+            : "bg-[#34D399]/35";
+
+  return (
+    <div
+      className="flex h-9 items-center justify-center gap-1.5 sm:h-10 sm:gap-2"
+      aria-hidden="true"
+    >
+      {LIVE_BAR_WEIGHTS.map((_, idx) => (
+        <span
+          key={idx}
+          ref={(node) => {
+            barRefs.current[idx] = node;
+          }}
+          style={{ transform: "scaleY(0.2)" }}
+          className={`h-full w-1.5 origin-center rounded-full transition-colors duration-300 ${barColorClass}`}
+        />
+      ))}
+    </div>
+  );
+}
