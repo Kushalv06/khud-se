@@ -1452,7 +1452,29 @@ export default function App() {
         <VoiceStudioSection
           token={token}
           user={user}
-          onUserUpdate={(updated) => setUser(updated)}
+          onUserUpdate={(updated) => {
+            const prevVoiceId = userRef.current?.voiceId ?? null;
+            const nextVoiceId = updated.voiceId ?? null;
+            setUser(updated);
+            if (
+              !isEmbedMode &&
+              window.top === window.self &&
+              prevVoiceId !== nextVoiceId
+            ) {
+              const activeTok =
+                tokenRef.current ?? localStorage.getItem(TOKEN_STORAGE_KEY);
+              if (activeTok) {
+                window.postMessage(
+                  {
+                    type: "KHUDSE_SYNC_TOKEN",
+                    token: activeTok,
+                    refresh: true,
+                  },
+                  window.location.origin
+                );
+              }
+            }
+          }}
           onEnsureSession={ensureGuestSession}
         />
 

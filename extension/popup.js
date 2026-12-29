@@ -138,19 +138,22 @@ function setRefreshing(active) {
   refreshStatusBtn.disabled = active;
 }
 
-function fetchAndRenderStatus() {
+function fetchAndRenderStatus(forceRefresh = false) {
   const reqId = ++statusReqSeq;
   setRefreshing(true);
   try {
-    chrome.runtime.sendMessage({ type: "GET_POPUP_STATUS" }, (status) => {
-      if (reqId !== statusReqSeq) return;
-      setRefreshing(false);
-      if (chrome.runtime.lastError || !status) {
-        impactText.textContent = "Could not sync. Tap refresh.";
-        return;
+    chrome.runtime.sendMessage(
+      { type: "GET_POPUP_STATUS", forceRefresh: Boolean(forceRefresh) },
+      (status) => {
+        if (reqId !== statusReqSeq) return;
+        setRefreshing(false);
+        if (chrome.runtime.lastError || !status) {
+          impactText.textContent = "Could not sync. Tap refresh.";
+          return;
+        }
+        renderStatus(status);
       }
-      renderStatus(status);
-    });
+    );
   } catch {
     if (reqId === statusReqSeq) {
       setRefreshing(false);
@@ -214,8 +217,8 @@ chrome.storage.local.get(
   }
 );
 
-fetchAndRenderStatus();
-refreshStatusBtn?.addEventListener("click", fetchAndRenderStatus);
+fetchAndRenderStatus(true);
+refreshStatusBtn?.addEventListener("click", () => fetchAndRenderStatus(true));
 
 globalToggle.addEventListener("change", () => {
   save({ enabled: globalToggle.checked });

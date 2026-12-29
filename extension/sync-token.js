@@ -37,7 +37,17 @@
 
   let hadWebToken = false;
 
-  function syncTokenValue(token, isExplicitLogout) {
+  function notifyPopupRefresh() {
+    try {
+      chrome.runtime.sendMessage({ type: "REFRESH_POPUP_STATUS" }, () => {
+        void chrome.runtime.lastError;
+      });
+    } catch {
+      // Ignore invalidated extension context errors.
+    }
+  }
+
+  function syncTokenValue(token, isExplicitLogout, forceRefresh = false) {
     const cleaned = typeof token === "string" ? token.trim() : "";
     try {
       if (!cleaned) {
@@ -55,7 +65,15 @@
             : "";
         if (current !== cleaned) {
           chrome.storage.local.remove(CLEAR_ON_SWITCH_KEYS, () => {
-            chrome.storage.local.set({ [PROD_TOKEN_KEY]: cleaned });
+            chrome.storage.local.set({ [PROD_TOKEN_KEY]: cleaned }, () => {
+              if (forceRefresh) {
+                notifyPopupRefresh();
+              }
+            });
+          });
+        } else if (forceRefresh) {
+          chrome.storage.local.remove(["popupCache"], () => {
+            notifyPopupRefresh();
           });
         }
       });
@@ -94,9 +112,10 @@
       return;
     }
     const nextVal = typeof data.token === "string" ? data.token.trim() : "";
+    const forceRefresh = data.refresh === true;
     if (nextVal) {
       hadWebToken = true;
-      syncTokenValue(nextVal, false);
+      syncTokenValue(nextVal, false, forceRefresh);
       return;
     }
     if (hadWebToken) {

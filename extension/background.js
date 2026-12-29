@@ -8,8 +8,80 @@ const LEGACY_STATS_KEYS = [
   "localSavedTotal",
   "localPauseCount",
 ];
+const SWITCH_CLEAR_KEYS = [
+  LEGACY_TOKEN_KEY,
+  ...LEGACY_STATS_KEYS,
+  "vaultedProducts",
+  "unlockedProducts",
+];
 const POPUP_TIMEOUT_MS = 10000;
 const CALL_AUTH_TIMEOUT_MS = 15000;
+
+function isKhudSeProdUrl(urlStr) {
+  try {
+    const parsed = new URL(urlStr);
+    return (
+      parsed.protocol === "https:" && parsed.hostname === "khud-se.vercel.app"
+    );
+  } catch {
+    return false;
+  }
+}
+
+async function syncTokenFromOpenKhudSeTabs() {
+  if (!chrome?.tabs?.query || !chrome?.scripting?.executeScript) {
+    return null;
+  }
+  let tabs = [];
+  try {
+    tabs = await chrome.tabs.query({ url: ["https://khud-se.vercel.app/*"] });
+  } catch {
+    return null;
+  }
+  if (!Array.isArray(tabs) || tabs.length === 0) {
+    return null;
+  }
+
+  const ordered = [...tabs]
+    .filter(
+      (tab) =>
+        tab &&
+        typeof tab.id === "number" &&
+        !tab.discarded &&
+        typeof tab.url === "string" &&
+        isKhudSeProdUrl(tab.url)
+    )
+    .sort((a, b) => Number(Boolean(b.active)) - Number(Boolean(a.active)));
+
+  for (const tab of ordered) {
+    try {
+      const results = await chrome.scripting.executeScript({
+        target: { tabId: tab.id },
+        func: () => {
+          try {
+            const val = window.localStorage.getItem("khudse_token");
+            return typeof val === "string" && val.trim() ? val.trim() : null;
+          } catch {
+            return null;
+          }
+        },
+      });
+      const tabToken = results?.[0]?.result;
+      if (typeof tabToken === "string" && tabToken.trim()) {
+        const cleaned = tabToken.trim();
+        const current = await getStoredProdToken();
+        if (current !== cleaned) {
+          await storageRemove("local", SWITCH_CLEAR_KEYS);
+          await storageSet("local", { [PROD_TOKEN_KEY]: cleaned });
+        }
+        return cleaned;
+      }
+    } catch {
+      // Ignore tabs where script injection is unavailable.
+    }
+  }
+  return null;
+}
 
 function storageGet(area, defaults) {
   return new Promise((resolve) => {
@@ -135,6 +207,7 @@ function computeCenteredPopupBounds(screen) {
 }
 
 async function resolveAuthAndPrefs() {
+  await syncTokenFromOpenKhudSeTabs();
   const existing = await getStoredProdToken();
 
   if (existing) {
@@ -142,6 +215,7 @@ async function resolveAuthAndPrefs() {
     try {
       meRes = await fetch(`${PROD_API_BASE}/api/auth/me`, {
         headers: { Authorization: `Bearer ${existing}` },
+        cache: "no-store",
         signal: AbortSignal.timeout(CALL_AUTH_TIMEOUT_MS),
       });
     } catch (err) {
@@ -242,8 +316,15 @@ function storageSet(area, items) {
   });
 }
 
-async function getPopupStatus(retried = false) {
-  const token = await getStoredProdToken();
+async function getPopupStatus(retried = false, forceRefresh = false) {
+  if (forceRefresh) {
+    await syncTokenFromOpenKhudSeTabs();
+  }
+  let token = await getStoredProdToken();
+  if (!token && !forceRefresh) {
+    await syncTokenFromOpenKhudSeTabs();
+    token = await getStoredProdToken();
+  }
   if (!token) {
     await storageRemove("local", LEGACY_STATS_KEYS);
     return emptyPopupStatus();
@@ -265,10 +346,12 @@ async function getPopupStatus(retried = false) {
     const [meRes, goalsRes] = await Promise.all([
       fetch(`${PROD_API_BASE}/api/auth/me`, {
         headers,
+        cache: "no-store",
         signal: AbortSignal.timeout(POPUP_TIMEOUT_MS),
       }),
       fetch(`${PROD_API_BASE}/api/goals`, {
         headers,
+        cache: "no-store",
         signal: AbortSignal.timeout(POPUP_TIMEOUT_MS),
       }).catch(() => null),
     ]);
@@ -277,7 +360,7 @@ async function getPopupStatus(retried = false) {
     const latestToken = await getStoredProdToken();
     if (latestToken !== token) {
       if (!retried) {
-        return getPopupStatus(true);
+        return getPopupStatus(true, forceRefresh);
       }
       return emptyPopupStatus({ stale: true });
     }
@@ -349,17 +432,31 @@ async function getPopupStatus(retried = false) {
       };
     }
 
-    // goalsRes failed or timed out: reuse matching-user cache counts only, never overwrite with 0.
+    // goalsRes failed or timed out: persist fresh voice/auth fields while keeping matching-user counts.
+    const preservedSaved = validCache
+      ? Math.max(0, Math.round(Number(validCache.savedTotal) || 0))
+      : 0;
+    const preservedPauses = validCache
+      ? Math.max(0, Math.round(Number(validCache.pauseCount) || 0))
+      : 0;
+    await storageSet("local", {
+      [POPUP_CACHE_KEY]: {
+        tokenPrefix,
+        userId: user?.id || null,
+        userName,
+        signedIn,
+        hasClonedVoice,
+        savedTotal: preservedSaved,
+        pauseCount: preservedPauses,
+      },
+    });
+
     return {
       signedIn,
       userName,
       hasClonedVoice,
-      savedTotal: validCache
-        ? Math.max(0, Math.round(Number(validCache.savedTotal) || 0))
-        : 0,
-      pauseCount: validCache
-        ? Math.max(0, Math.round(Number(validCache.pauseCount) || 0))
-        : 0,
+      savedTotal: preservedSaved,
+      pauseCount: preservedPauses,
       stale: true,
       appUrl: PROD_APP_URL,
     };
@@ -383,7 +480,14 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (!msg || typeof msg !== "object") return false;
 
   if (msg.type === "GET_POPUP_STATUS") {
-    void getPopupStatus()
+    void getPopupStatus(false, Boolean(msg.forceRefresh))
+      .then((status) => sendResponse(status))
+      .catch(() => sendResponse(emptyPopupStatus({ stale: true })));
+    return true;
+  }
+
+  if (msg.type === "REFRESH_POPUP_STATUS") {
+    void getPopupStatus(false, true)
       .then((status) => sendResponse(status))
       .catch(() => sendResponse(emptyPopupStatus({ stale: true })));
     return true;
