@@ -343,15 +343,15 @@ goalsRouter.post(
         const dictateQuota = consumeQuota(
           "goal_dictate",
           String(req.userId),
-          isGuest ? 8 : 20,
+          isGuest ? 40 : 50,
           isGuest ? 60 * 60 * 1000 : 24 * 60 * 60 * 1000
         );
         if (!dictateQuota.allowed) {
           res.setHeader("Retry-After", String(dictateQuota.retryAfterSec));
           res.status(429).json({
             error: isGuest
-              ? "Demo dictation limit reached (8/hour). Create a free account to continue."
-              : "Daily dictation limit reached (20/24h). Please try again later.",
+              ? "Demo dictation limit reached (40/hour). Create a free account to continue."
+              : "Daily dictation limit reached (50/24h). Please try again later.",
           });
           return;
         }

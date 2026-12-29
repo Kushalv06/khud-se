@@ -17,7 +17,6 @@ export const voiceRouter = Router();
 
 const MAX_GUEST_CLONED_VOICES = 15;
 const HOUR_MS = 60 * 60 * 1000;
-const DAY_MS = 24 * HOUR_MS;
 
 const SUPPORTED_LANGUAGES = [
   "as-IN",
@@ -274,11 +273,11 @@ voiceRouter.post(
 
     const userId = String(req.userId ?? "");
     if (!isRateLimitExemptUser(userId)) {
-      const previewQuota = consumeQuota("voice_preview_bulbul", userId, 15, HOUR_MS);
+      const previewQuota = consumeQuota("voice_preview_bulbul", userId, 40, HOUR_MS);
       if (!previewQuota.allowed) {
         res.setHeader("Retry-After", String(previewQuota.retryAfterSec));
         res.status(429).json({
-          error: "Voice preview limit reached (15/hour). Please try again later.",
+          error: "Voice preview limit reached (40/hour). Please try again later.",
         });
         return;
       }
@@ -339,11 +338,11 @@ voiceRouter.get("/script", async (req: Request, res: Response): Promise<void> =>
 
   const userId = String(req.userId ?? "");
   if (!isRateLimitExemptUser(userId)) {
-    const scriptQuota = consumeQuota("voice_script", userId, 20, HOUR_MS);
+    const scriptQuota = consumeQuota("voice_script", userId, 40, HOUR_MS);
     if (!scriptQuota.allowed) {
       res.setHeader("Retry-After", String(scriptQuota.retryAfterSec));
       res.status(429).json({
-        error: "Script refresh limit reached (20/hour). Please try again later.",
+        error: "Script refresh limit reached (40/hour). Please try again later.",
       });
       return;
     }
@@ -481,15 +480,15 @@ voiceRouter.post(
         const cloneQuota = consumeQuota(
           "voice_clone",
           user._id.toString(),
-          user.isGuest ? 2 : 4,
-          DAY_MS
+          user.isGuest ? 10 : 20,
+          HOUR_MS
         );
         if (!cloneQuota.allowed) {
           res.setHeader("Retry-After", String(cloneQuota.retryAfterSec));
           res.status(429).json({
             error: user.isGuest
-              ? "Demo voice clone limit reached (2/24h). Create a free account to continue."
-              : "Daily voice clone limit reached (4/24h). Please try again later.",
+              ? "Demo voice clone limit reached (10/hour). Create a free account to continue."
+              : "Hourly voice clone limit reached (20/hour). Please try again later.",
           });
           return;
         }
@@ -607,15 +606,15 @@ voiceRouter.post("/speak", async (req: Request, res: Response): Promise<void> =>
       const speakQuota = consumeQuota(
         "voice_speak",
         user._id.toString(),
-        user.isGuest ? 10 : 30,
-        user.isGuest ? HOUR_MS : DAY_MS
+        user.isGuest ? 40 : 50,
+        HOUR_MS
       );
       if (!speakQuota.allowed) {
         res.setHeader("Retry-After", String(speakQuota.retryAfterSec));
         res.status(429).json({
           error: user.isGuest
-            ? "Demo TTS limit reached (10/hour). Create a free account to continue."
-            : "Daily TTS limit reached (30/24h). Please try again later.",
+            ? "Demo TTS limit reached (40/hour). Create a free account to continue."
+            : "Hourly TTS limit reached (50/hour). Please try again later.",
         });
         return;
       }

@@ -15,7 +15,7 @@ import {
 
 const MAX_PENDING_CHUNKS = 50;
 const STT_KEEPALIVE_INTERVAL_MS = 25_000;
-const MAX_LIVE_STT_DURATION_MS = 3 * 60 * 1000;
+const MAX_LIVE_STT_DURATION_MS = 6 * 60 * 1000;
 // 20ms of silent 16 kHz mono Int16 PCM (320 samples * 2 bytes = 640 bytes)
 const STT_SILENCE_KEEPALIVE_BASE64 = Buffer.alloc(640).toString("base64");
 
@@ -170,7 +170,7 @@ export function createLiveSttWebSocketServer(): WebSocketServer {
           }
           sendJsonToClient(clientWs, {
             type: "error",
-            message: "Live mic session time limit reached (3 minutes).",
+            message: "Live mic session time limit reached (6 minutes).",
             isFatal: true,
           });
           closeUpstreamGracefully();

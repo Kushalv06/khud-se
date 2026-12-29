@@ -228,7 +228,7 @@ receiptsRouter.post(
               userId,
               createdAt: { $gte: new Date(Date.now() - 24 * 60 * 60 * 1000) },
             });
-        const maxScans = isGuest ? 5 : 15;
+        const maxScans = isGuest ? 25 : 50;
         if (existingScanCount >= maxScans) {
           res.status(429).json({
             error: isGuest

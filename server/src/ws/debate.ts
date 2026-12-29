@@ -175,10 +175,10 @@ const PRISM_WAIT_MS = 2500;
 const STT_KEEPALIVE_INTERVAL_MS = 25_000;
 const FIRST_CLAUSE_MIN_CHARS = 35;
 const MAX_GLOBAL_ACTIVE_CALLS = 15;
-const GUEST_MAX_CALLS = 5;
-const SIGNED_IN_MAX_CALLS_24H = 15;
-const GUEST_MAX_CALL_DURATION_MS = 4 * 60 * 1000;
-const SIGNED_IN_MAX_CALL_DURATION_MS = 5 * 60 * 1000;
+const GUEST_MAX_CALLS = 30;
+const SIGNED_IN_MAX_CALLS_24H = 50;
+const GUEST_MAX_CALL_DURATION_MS = 8 * 60 * 1000;
+const SIGNED_IN_MAX_CALL_DURATION_MS = 10 * 60 * 1000;
 const activeCallByUser = new Map<string, WebSocket>();
 // 20ms of silent 16 kHz mono Int16 PCM (320 samples * 2 bytes = 640 bytes)
 const STT_SILENCE_KEEPALIVE_BASE64 = Buffer.alloc(640).toString("base64");
@@ -2447,8 +2447,8 @@ async function handleConnection(
               sendJsonToBrowser(clientWs, {
                 type: "error",
                 message: isGuestUser
-                  ? "Demo call limit reached (5 calls). Create a free account to keep going!"
-                  : "Daily call limit reached (15 calls). Try again tomorrow.",
+                  ? `Demo call limit reached (${GUEST_MAX_CALLS} calls). Create a free account to keep going!`
+                  : `Daily call limit reached (${SIGNED_IN_MAX_CALLS_24H} calls). Try again tomorrow.`,
               });
               teardown();
               if (clientWs.readyState === WebSocket.OPEN) {

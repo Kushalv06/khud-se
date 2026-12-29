@@ -13,12 +13,12 @@ export const authRouter = Router();
 
 const HOUR_MS = 60 * 60 * 1000;
 const DAY_MS = 24 * HOUR_MS;
-const GLOBAL_GUEST_MAX_PER_DAY = 250;
+const GLOBAL_GUEST_MAX_PER_DAY = 500;
 
 const guestIpLimiter = createRateLimiter({
   bucketName: "auth_guest_ip",
   windowMs: HOUR_MS,
-  max: 6,
+  max: 30,
   message:
     "Too many guest demo sessions created from this network. Please try again later or create a free account.",
 });
@@ -26,14 +26,14 @@ const guestIpLimiter = createRateLimiter({
 const registerIpLimiter = createRateLimiter({
   bucketName: "auth_register_ip",
   windowMs: HOUR_MS,
-  max: 5,
+  max: 30,
   message: "Too many accounts created from this network. Please try again later.",
 });
 
 const loginIpLimiter = createRateLimiter({
   bucketName: "auth_login_ip",
   windowMs: 15 * 60 * 1000,
-  max: 20,
+  max: 50,
   message: "Too many login attempts. Please wait a few minutes and try again.",
 });
 
