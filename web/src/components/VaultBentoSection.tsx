@@ -1,4 +1,11 @@
-import { useEffect, useRef, useState, type ChangeEvent, type DragEvent, type FormEvent } from "react";
+import {
+  useEffect,
+  useRef,
+  useState,
+  type ChangeEvent,
+  type DragEvent,
+  type FormEvent,
+} from "react";
 import {
   ApiError,
   createGoal,
@@ -22,7 +29,16 @@ import {
 import { useI18n } from "../i18n/I18nContext";
 import { Reveal } from "./MotionPrimitives";
 import { ReceiptScanDemo } from "./ReceiptScanDemo";
-import { CheckCircleIcon, MicIcon, ReceiptIcon, TrashIcon, UploadIcon } from "./Icons";
+import { scrollToSection } from "./Navbar";
+import {
+  ArrowRightIcon,
+  CheckCircleIcon,
+  MicIcon,
+  ReceiptIcon,
+  SparklesIcon,
+  TrashIcon,
+  UploadIcon,
+} from "./Icons";
 
 interface VaultBentoSectionProps {
   token: string | null;
@@ -33,8 +49,32 @@ interface VaultBentoSectionProps {
   vaultItems: DebateSessionItem[];
   recentSessions: DebateSessionItem[];
   onGoalsUpdated: () => Promise<void>;
-  onRequireAuth: () => void;
+  onEnsureSession: () => Promise<string>;
 }
+
+const SCAN_STAGE_MESSAGES = [
+  "Uploading receipt to Sarvam Document AI...",
+  "Reading merchant name and ₹ amount...",
+  "Logging into your 7-day call memory...",
+] as const;
+
+const VAULT_EMPTY_STEPS = [
+  {
+    num: "01",
+    title: "Pause at checkout",
+    desc: "Hit Buy Now on any supported store or in the Playground above.",
+  },
+  {
+    num: "02",
+    title: "Hold for 24 hours",
+    desc: "Unsure purchases rest here automatically so late-night urges cool off.",
+  },
+  {
+    num: "03",
+    title: "Build toward your goal",
+    desc: "Every paused order credits straight into your active savings bar.",
+  },
+] as const;
 
 function getErrorMessage(err: unknown): string {
   if (err instanceof ApiError || err instanceof Error) {
@@ -65,11 +105,10 @@ export function VaultBentoSection({
   vaultItems,
   recentSessions,
   onGoalsUpdated,
-  onRequireAuth,
+  onEnsureSession,
 }: VaultBentoSectionProps) {
   const { t } = useI18n();
 
-  // Goal & Dictate state
   const [showManualForm, setShowManualForm] = useState(false);
   const [goalName, setGoalName] = useState("");
   const [goalTarget, setGoalTarget] = useState("");
@@ -81,7 +120,9 @@ export function VaultBentoSection({
   const [goalError, setGoalError] = useState<string | null>(null);
   const [isDictating, setIsDictating] = useState(false);
   const [dictateLoading, setDictateLoading] = useState(false);
-  const [dictateTranscript, setDictateTranscript] = useState<string | null>(null);
+  const [dictateTranscript, setDictateTranscript] = useState<string | null>(
+    null
+  );
   const [dictateWarning, setDictateWarning] = useState<string | null>(null);
 
   const audioCtxRef = useRef<AudioContext | null>(null);
@@ -92,16 +133,17 @@ export function VaultBentoSection({
   const chunksRef = useRef<Int16Array[]>([]);
   const sampleRateRef = useRef(16000);
 
-  // Vault vs History tab
   const [vaultTab, setVaultTab] = useState<"vault" | "history">("vault");
 
-  // Receipt Scanner state
   const [receipts, setReceipts] = useState<ReceiptItem[]>([]);
   const [last7DaysTotal, setLast7DaysTotal] = useState(0);
   const [byCategory, setByCategory] = useState<
     Partial<Record<SpendCategory, number>>
   >({});
   const [scanning, setScanning] = useState(false);
+  const [scanPreviewUrl, setScanPreviewUrl] = useState<string | null>(null);
+  const [scanStageIdx, setScanStageIdx] = useState(0);
+  const [scanSuccessMsg, setScanSuccessMsg] = useState<string | null>(null);
   const [isDragging, setIsDragging] = useState(false);
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [receiptError, setReceiptError] = useState<string | null>(null);
@@ -137,6 +179,29 @@ export function VaultBentoSection({
     };
   }, [token]);
 
+  useEffect(() => {
+    if (!scanning) {
+      setScanStageIdx(0);
+      return;
+    }
+    const timer = window.setInterval(() => {
+      setScanStageIdx((prev) => (prev + 1) % SCAN_STAGE_MESSAGES.length);
+    }, 1800);
+    return () => window.clearInterval(timer);
+  }, [scanning]);
+
+  useEffect(() => {
+    if (!scanSuccessMsg) return;
+    const timer = window.setTimeout(() => setScanSuccessMsg(null), 4500);
+    return () => window.clearTimeout(timer);
+  }, [scanSuccessMsg]);
+
+  useEffect(() => {
+    return () => {
+      if (scanPreviewUrl) URL.revokeObjectURL(scanPreviewUrl);
+    };
+  }, [scanPreviewUrl]);
+
   async function releaseDictateAudio() {
     if (workletRef.current) {
       workletRef.current.port.onmessage = null;
@@ -162,10 +227,6 @@ export function VaultBentoSection({
   }, []);
 
   async function handleStartDictate() {
-    if (!token) {
-      onRequireAuth();
-      return;
-    }
     const audioCtx = new AudioContext();
     const resumePromise = audioCtx.resume();
     const streamPromise = navigator.mediaDevices.getUserMedia({ audio: true });
@@ -178,6 +239,9 @@ export function VaultBentoSection({
     sampleRateRef.current = audioCtx.sampleRate;
 
     try {
+      if (!token) {
+        await onEnsureSession();
+      }
       const [, stream] = await Promise.all([
         resumePromise,
         streamPromise,
@@ -209,7 +273,7 @@ export function VaultBentoSection({
   }
 
   async function handleStopDictate() {
-    if (!token || !isDictating) return;
+    if (!isDictating) return;
     setIsDictating(false);
     setDictateLoading(true);
     setGoalError(null);
@@ -228,9 +292,10 @@ export function VaultBentoSection({
         return;
       }
 
+      const activeToken = token ?? (await onEnsureSession());
       const normalized = trimAndNormalizePcm16(chunks, sr);
       const wavBlob = encodeWavFromPcm16(normalized.chunks, sr);
-      const res = await dictateGoal(token, wavBlob, user?.defaultLang);
+      const res = await dictateGoal(activeToken, wavBlob, user?.defaultLang);
 
       setDictateTranscript(res.cleanText || null);
       setDictateWarning(res.warning ?? null);
@@ -248,10 +313,6 @@ export function VaultBentoSection({
 
   async function handleSaveGoal(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!token) {
-      onRequireAuth();
-      return;
-    }
     const target = Number(goalTarget);
     if (!goalName.trim() || !Number.isFinite(target) || target < 1) {
       setGoalError("Enter a goal name and a target of at least ₹1.");
@@ -261,7 +322,8 @@ export function VaultBentoSection({
     setSavingGoal(true);
     setGoalError(null);
     try {
-      await createGoal(token, {
+      const activeToken = token ?? (await onEnsureSession());
+      await createGoal(activeToken, {
         name: goalName.trim(),
         targetAmount: target,
         isActive: true,
@@ -305,20 +367,53 @@ export function VaultBentoSection({
   }
 
   async function processReceiptFile(file: File) {
-    if (!token) {
-      onRequireAuth();
-      return;
-    }
     setScanning(true);
     setReceiptError(null);
+    setScanSuccessMsg(null);
+    if (file.type.startsWith("image/")) {
+      const localPreview = URL.createObjectURL(file);
+      setScanPreviewUrl((prev) => {
+        if (prev) URL.revokeObjectURL(prev);
+        return localPreview;
+      });
+    } else {
+      setScanPreviewUrl(null);
+    }
+
     try {
-      await scanReceipt(token, file);
-      await refreshReceipts(token);
+      const activeToken = token ?? (await onEnsureSession());
+      const scanned = await scanReceipt(activeToken, file);
+      await refreshReceipts(activeToken);
+      setScanSuccessMsg(
+        `Scanned: ${scanned.receipt.merchant} · ₹${scanned.receipt.amount.toLocaleString("en-IN")} added to 7-day memory`
+      );
       if (fileInputRef.current) fileInputRef.current.value = "";
     } catch (err) {
       setReceiptError(getErrorMessage(err));
     } finally {
       setScanning(false);
+      setScanPreviewUrl((prev) => {
+        if (prev) URL.revokeObjectURL(prev);
+        return null;
+      });
+    }
+  }
+
+  async function handleTrySampleReceipt() {
+    if (scanning) return;
+    setReceiptError(null);
+    try {
+      const response = await fetch("/sample-upi-receipt.png");
+      if (!response.ok) {
+        throw new Error("Sample receipt asset not found.");
+      }
+      const blob = await response.blob();
+      const file = new File([blob], "sample-upi-receipt.png", {
+        type: "image/png",
+      });
+      await processReceiptFile(file);
+    } catch (err) {
+      setReceiptError(getErrorMessage(err));
     }
   }
 
@@ -361,52 +456,55 @@ export function VaultBentoSection({
     .slice(0, 3);
 
   return (
-    <section id="vault" className="py-20 sm:py-28">
-      <div className="mx-auto max-w-6xl px-5 sm:px-8">
+    <section id="vault" className="py-16 sm:py-24">
+      <div className="mx-auto max-w-6xl px-4 sm:px-8">
         <Reveal className="mx-auto max-w-2xl text-center">
-          <h2 className="font-serif text-[2.45rem] font-normal leading-[1.08] tracking-[-0.025em] text-[#141517] sm:text-5xl">
+          <h2 className="font-serif text-[2.2rem] font-normal leading-[1.08] tracking-[-0.025em] text-[var(--text-primary)] sm:text-5xl">
             {t.vault.title}
           </h2>
-          <p className="mt-3 text-sm text-[#57534E] sm:text-base">
+          <p className="mt-3 text-sm text-[var(--text-muted)] sm:text-base">
             {t.vault.subtitle}
           </p>
         </Reveal>
 
-        {/* Asymmetric 3-card Swiss bento grid */}
-        <Reveal delay={0.1} className="mt-10 grid gap-5 lg:grid-cols-2">
+        <Reveal delay={0.08} className="mt-8 grid gap-5 sm:mt-10 lg:grid-cols-2">
           {/* Top wide card: Active Goal + Sarvam Dictate */}
-          <div className="khudse-card rounded-[26px] p-6 sm:p-8 lg:col-span-2">
-            <div className="flex flex-col justify-between gap-6 sm:flex-row sm:items-center">
+          <div className="khudse-card min-w-0 rounded-[24px] p-5 sm:rounded-[26px] sm:p-8 lg:col-span-2">
+            <div className="flex flex-col justify-between gap-5 sm:flex-row sm:items-center">
               <div className="space-y-1.5">
-                <p className="text-xs font-medium text-[#78716C]">
+                <p className="text-xs font-medium text-[var(--text-faint)]">
                   {t.vault.activeGoalLabel}
                 </p>
                 <div className="flex flex-wrap items-center gap-2.5">
-                  <h3 className="text-2xl font-semibold tracking-tight text-[#141517]">
+                  <h3 className="text-xl font-semibold tracking-tight text-[var(--text-primary)] sm:text-2xl">
                     {activeGoal ? activeGoal.name : t.vault.noGoal}
                   </h3>
-                  {activeGoal && activeGoal.savedAmount >= activeGoal.targetAmount && (
-                    <span className="inline-flex items-center gap-1 rounded-full border border-[#1B4D3E]/25 bg-[#E8F3EE] px-2.5 py-0.5 text-[11px] font-semibold text-[#1B4D3E]">
-                      <CheckCircleIcon className="h-3 w-3" />
-                      <span>Goal Reached</span>
-                    </span>
-                  )}
-                  {activeGoal && token && (
-                    confirmDeleteGoalId === activeGoal.id ? (
-                      <span className="inline-flex items-center gap-1.5 rounded-full border border-rose-200 bg-rose-50 px-2.5 py-0.5 text-[11px] font-medium text-rose-800">
-                        <span>Delete?</span>
+                  {activeGoal &&
+                    activeGoal.savedAmount >= activeGoal.targetAmount && (
+                      <span className="inline-flex items-center gap-1 rounded-full border border-[#10B981]/30 bg-[#E8F3EE] px-2.5 py-0.5 text-[11px] font-semibold text-[#165B46] dark:bg-[#10B981]/12 dark:text-[#34D399]">
+                        <CheckCircleIcon className="h-3 w-3" />
+                        <span>Goal Reached</span>
+                      </span>
+                    )}
+                  {activeGoal &&
+                    token &&
+                    (confirmDeleteGoalId === activeGoal.id ? (
+                      <span className="inline-flex items-center gap-2 rounded-full border border-rose-300 bg-rose-50 px-3 py-1 text-xs font-medium text-rose-800 dark:border-rose-500/40 dark:bg-rose-500/15 dark:text-rose-200">
+                        <span>Delete goal?</span>
                         <button
                           type="button"
                           disabled={deletingGoalId === activeGoal.id}
                           onClick={() => void handleDeleteGoal(activeGoal.id)}
-                          className="font-semibold text-rose-700 underline underline-offset-2 hover:text-rose-900 disabled:opacity-50"
+                          className="font-semibold text-rose-700 underline underline-offset-2 hover:text-rose-900 disabled:opacity-50 dark:text-rose-300"
                         >
-                          {deletingGoalId === activeGoal.id ? "..." : "Confirm"}
+                          {deletingGoalId === activeGoal.id
+                            ? "Deleting..."
+                            : "Confirm"}
                         </button>
                         <button
                           type="button"
                           onClick={() => setConfirmDeleteGoalId(null)}
-                          className="text-[#57534E] hover:text-[#141517]"
+                          className="text-[var(--text-muted)] hover:text-[var(--text-primary)]"
                         >
                           Cancel
                         </button>
@@ -416,25 +514,25 @@ export function VaultBentoSection({
                         type="button"
                         aria-label="Delete active goal"
                         onClick={() => setConfirmDeleteGoalId(activeGoal.id)}
-                        className="rounded-full p-1 text-[#A39E93] transition-colors hover:bg-rose-50 hover:text-[#E11D48]"
+                        className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3 py-1 text-xs font-medium text-[var(--text-muted)] transition-colors hover:border-rose-300 hover:bg-rose-50 hover:text-rose-700 dark:hover:border-rose-500/40 dark:hover:bg-rose-500/15 dark:hover:text-rose-300"
                       >
                         <TrashIcon className="h-3.5 w-3.5" />
+                        <span>Delete</span>
                       </button>
-                    )
-                  )}
+                    ))}
                 </div>
                 {activeGoal ? (
-                  <p className="text-sm text-[#57534E]">
-                    <span className="font-mono font-semibold tabular-nums text-[#141517]">
+                  <p className="text-sm text-[var(--text-muted)]">
+                    <span className="font-mono font-semibold tabular-nums text-[var(--text-primary)]">
                       ₹{activeGoal.savedAmount.toLocaleString("en-IN")} of ₹
                       {activeGoal.targetAmount.toLocaleString("en-IN")}
                     </span>{" "}
-                    <span className="text-[#78716C]">
+                    <span className="text-[var(--text-faint)]">
                       · {progressPercent}% achieved
                     </span>
                   </p>
                 ) : (
-                  <p className="text-sm text-[#57534E]">
+                  <p className="text-sm text-[var(--text-muted)]">
                     Every purchase you test is measured against this goal so
                     trade-offs feel real.
                   </p>
@@ -447,11 +545,11 @@ export function VaultBentoSection({
                     type="button"
                     disabled={dictateLoading}
                     onClick={handleStartDictate}
-                    className="inline-flex items-center gap-2 rounded-full bg-[#141517] px-5 py-2.5 text-sm font-medium text-[#FCFBF9] transition-colors hover:bg-[#1B4D3E] disabled:opacity-60"
+                    className="inline-flex items-center gap-2 rounded-full bg-[#0F1412] px-5 py-2.5 text-sm font-medium text-[#F3F6F4] transition-colors hover:bg-[#165B46] disabled:opacity-60 dark:bg-[#F3F6F4] dark:text-[#09090B] dark:hover:bg-[#34D399]"
                   >
                     <MicIcon className="h-4 w-4" />
                     <span>
-                      {dictateLoading ? "Parsing goal…" : t.vault.speakGoal}
+                      {dictateLoading ? "Parsing goal..." : t.vault.speakGoal}
                     </span>
                   </button>
                 ) : (
@@ -464,12 +562,12 @@ export function VaultBentoSection({
                     <span>Stop & Parse</span>
                   </button>
                 )}
-                <div className="flex items-center gap-3 text-[11px] text-[#78716C]">
+                <div className="flex items-center gap-3 text-[11px] text-[var(--text-faint)]">
                   <span>Sarvam Dictate · 22 Languages</span>
                   <button
                     type="button"
                     onClick={() => setShowManualForm((v) => !v)}
-                    className="font-medium text-[#1B4D3E] underline underline-offset-4 hover:text-[#143B2F]"
+                    className="font-medium text-[#165B46] underline underline-offset-4 hover:text-[#104535] dark:text-[#34D399]"
                   >
                     {showManualForm ? "Hide" : t.vault.typeInstead}
                   </button>
@@ -478,42 +576,46 @@ export function VaultBentoSection({
             </div>
 
             {activeGoal && (
-              <div className="mt-5 h-2.5 w-full overflow-hidden rounded-full bg-[#EAE7DF]">
+              <div className="mt-5 h-2.5 w-full overflow-hidden rounded-full bg-[var(--bg-subtle)]">
                 <div
-                  className="h-full origin-left rounded-full bg-[#1B4D3E] transition-transform duration-500"
+                  className="h-full origin-left rounded-full bg-[#10B981] transition-transform duration-500"
                   style={{ transform: `scaleX(${progressRatio})` }}
                 />
               </div>
             )}
 
             {(dictateTranscript || dictateWarning || goalError) && (
-              <div className="mt-4 space-y-1 rounded-xl border border-[#E6E3DC] bg-[#F6F5F1] px-4 py-2.5 text-xs">
+              <div className="mt-4 space-y-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-4 py-2.5 text-xs">
                 {dictateTranscript && (
-                  <p className="text-[#141517]">
-                    <span className="font-semibold text-[#1B4D3E]">
+                  <p className="text-[var(--text-primary)]">
+                    <span className="font-semibold text-[#165B46] dark:text-[#34D399]">
                       Heard:
                     </span>{" "}
                     {dictateTranscript}
                   </p>
                 )}
                 {dictateWarning && (
-                  <p className="text-amber-800">{dictateWarning}</p>
+                  <p className="text-[#0284C7] dark:text-[#38BDF8]">
+                    {dictateWarning}
+                  </p>
                 )}
-                {goalError && <p className="text-rose-700">{goalError}</p>}
+                {goalError && (
+                  <p className="text-rose-700 dark:text-rose-300">{goalError}</p>
+                )}
               </div>
             )}
 
             {showManualForm && (
               <form
                 onSubmit={handleSaveGoal}
-                className="mt-4 grid gap-3 border-t border-[#E6E3DC] pt-4 sm:grid-cols-[1fr_160px_auto]"
+                className="mt-4 grid gap-3 border-t border-[var(--border-subtle)] pt-4 sm:grid-cols-[1fr_160px_auto]"
               >
                 <input
                   type="text"
                   value={goalName}
                   onChange={(e) => setGoalName(e.target.value)}
                   placeholder="Japan Trip, Emergency Fund..."
-                  className="rounded-xl border border-[#E6E3DC] bg-[#F6F5F1] px-3.5 py-2 text-sm text-[#141517] placeholder:text-[#A39E93] focus:border-[#1B4D3E] focus:outline-none"
+                  className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3.5 py-2 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-faint)] focus:border-[#10B981] focus:outline-none"
                 />
                 <input
                   type="number"
@@ -521,14 +623,14 @@ export function VaultBentoSection({
                   value={goalTarget}
                   onChange={(e) => setGoalTarget(e.target.value)}
                   placeholder="Target ₹"
-                  className="rounded-xl border border-[#E6E3DC] bg-[#F6F5F1] px-3.5 py-2 font-mono text-sm tabular-nums text-[#141517] placeholder:text-[#A39E93] focus:border-[#1B4D3E] focus:outline-none"
+                  className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3.5 py-2 font-mono text-sm tabular-nums text-[var(--text-primary)] placeholder:text-[var(--text-faint)] focus:border-[#10B981] focus:outline-none"
                 />
                 <button
                   type="submit"
                   disabled={savingGoal}
-                  className="rounded-full bg-[#1B4D3E] px-5 py-2 text-sm font-medium text-[#FCFBF9] hover:bg-[#143B2F] disabled:opacity-60"
+                  className="rounded-full bg-[#10B981] px-5 py-2 text-sm font-semibold text-[#04241B] hover:bg-[#34D399] disabled:opacity-60"
                 >
-                  {savingGoal ? "Saving…" : "Save Goal"}
+                  {savingGoal ? "Saving..." : "Save Goal"}
                 </button>
               </form>
             )}
@@ -541,36 +643,40 @@ export function VaultBentoSection({
                   return (
                     <div
                       key={g.id}
-                      className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs transition-colors ${
+                      className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs transition-colors ${
                         g.isActive
-                          ? "bg-[#E8F3EE] font-medium text-[#1B4D3E]"
-                          : "bg-[#F2F0EA] text-[#57534E]"
+                          ? "border-[#10B981]/35 bg-[#E8F3EE] font-medium text-[#165B46] dark:bg-[#10B981]/12 dark:text-[#34D399]"
+                          : "border-[var(--border-subtle)] bg-[var(--bg-subtle)] text-[var(--text-muted)]"
                       }`}
                     >
                       <button
                         type="button"
                         onClick={() => void handleActivateGoal(g.id)}
-                        className={g.isActive ? "" : "hover:text-[#141517]"}
+                        className={
+                          g.isActive ? "" : "hover:text-[var(--text-primary)]"
+                        }
                       >
                         {g.name} · ₹{g.savedAmount.toLocaleString("en-IN")}/₹
                         {g.targetAmount.toLocaleString("en-IN")}
                         {reached ? " · Reached" : ""}
                       </button>
                       {isConfirming ? (
-                        <span className="ml-1 inline-flex items-center gap-1 border-l border-rose-200 pl-1.5 text-[11px]">
-                          <span className="text-rose-800">Delete?</span>
+                        <span className="ml-1 inline-flex items-center gap-1 border-l border-rose-300 pl-1.5 text-[11px]">
+                          <span className="text-rose-700 dark:text-rose-300">
+                            Delete?
+                          </span>
                           <button
                             type="button"
                             disabled={deletingGoalId === g.id}
                             onClick={() => void handleDeleteGoal(g.id)}
-                            className="font-semibold text-rose-700 underline underline-offset-2 hover:text-rose-900 disabled:opacity-50"
+                            className="font-semibold text-rose-700 underline underline-offset-2 hover:text-rose-900 disabled:opacity-50 dark:text-rose-300"
                           >
                             {deletingGoalId === g.id ? "..." : "Confirm"}
                           </button>
                           <button
                             type="button"
                             onClick={() => setConfirmDeleteGoalId(null)}
-                            className="text-[#57534E] hover:text-[#141517]"
+                            className="text-[var(--text-muted)] hover:text-[var(--text-primary)]"
                           >
                             Cancel
                           </button>
@@ -580,7 +686,7 @@ export function VaultBentoSection({
                           type="button"
                           aria-label={`Delete goal ${g.name}`}
                           onClick={() => setConfirmDeleteGoalId(g.id)}
-                          className="ml-0.5 rounded-full p-0.5 text-[#A39E93] transition-colors hover:text-[#E11D48]"
+                          className="ml-0.5 rounded-full bg-black/5 p-1 text-[var(--text-muted)] transition-colors hover:bg-rose-100 hover:text-[#E11D48] dark:bg-white/10 dark:hover:bg-rose-500/20 dark:hover:text-rose-300"
                         >
                           <TrashIcon className="h-3 w-3" />
                         </button>
@@ -593,28 +699,28 @@ export function VaultBentoSection({
           </div>
 
           {/* Bottom-left: 24h Cool-Off Vault & Recent Calls */}
-          <div className="khudse-card flex flex-col justify-between rounded-[26px] p-6 sm:p-7">
+          <div className="khudse-card flex min-w-0 flex-col justify-between rounded-[24px] p-5 sm:rounded-[26px] sm:p-7">
             <div>
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <h3 className="text-lg font-semibold tracking-tight text-[#141517]">
+                <h3 className="text-lg font-semibold tracking-tight text-[var(--text-primary)]">
                   {t.vault.vaultTitle}
                 </h3>
-                <span className="rounded-full bg-[#E8F3EE] px-3 py-1 font-mono text-xs font-medium tabular-nums text-[#1B4D3E]">
-                  ₹{stats.totalSaved.toLocaleString("en-IN")} Saved
+                <span className="rounded-full border border-[#10B981]/30 bg-[#E8F3EE] px-3 py-1 font-mono text-xs font-medium tabular-nums text-[#165B46] dark:bg-[#10B981]/12 dark:text-[#34D399]">
+                  ₹{stats.totalSaved.toLocaleString("en-IN")} Paused
                 </span>
               </div>
-              <p className="mt-1.5 text-xs leading-relaxed text-[#57534E]">
+              <p className="mt-1.5 text-xs leading-relaxed text-[var(--text-muted)]">
                 {t.vault.vaultDesc}
               </p>
 
-              <div className="mt-4 inline-flex rounded-full border border-[#E6E3DC] bg-[#F2F0EA] p-0.5 text-xs font-medium">
+              <div className="mt-4 inline-flex rounded-full border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-0.5 text-xs font-medium">
                 <button
                   type="button"
                   onClick={() => setVaultTab("vault")}
                   className={`rounded-full px-3 py-1 transition-all ${
                     vaultTab === "vault"
-                      ? "bg-[#FCFBF9] text-[#141517] shadow-sm"
-                      : "text-[#57534E] hover:text-[#141517]"
+                      ? "bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-sm"
+                      : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
                   }`}
                 >
                   Vault ({vaultItems.length})
@@ -624,8 +730,8 @@ export function VaultBentoSection({
                   onClick={() => setVaultTab("history")}
                   className={`rounded-full px-3 py-1 transition-all ${
                     vaultTab === "history"
-                      ? "bg-[#FCFBF9] text-[#141517] shadow-sm"
-                      : "text-[#57534E] hover:text-[#141517]"
+                      ? "bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-sm"
+                      : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
                   }`}
                 >
                   {t.vault.recentCalls} ({recentSessions.length})
@@ -635,45 +741,78 @@ export function VaultBentoSection({
               <div className="mt-4 space-y-2.5">
                 {vaultTab === "vault" ? (
                   vaultItems.length === 0 ? (
-                    <p className="py-6 text-center text-xs text-[#78716C]">
-                      No items cooling off right now. Pause an order above to
-                      save its ₹ value here.
-                    </p>
+                    <div className="space-y-3 rounded-2xl border border-dashed border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-4 sm:p-5">
+                      <p className="text-xs font-semibold text-[var(--text-primary)]">
+                        How your 24h Cool-Off Vault works
+                      </p>
+                      <div className="space-y-2.5">
+                        {VAULT_EMPTY_STEPS.map((step) => (
+                          <div
+                            key={step.num}
+                            className="flex items-start gap-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3"
+                          >
+                            <span className="mt-0.5 shrink-0 rounded-md bg-[#E8F3EE] px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[#165B46] dark:bg-[#10B981]/15 dark:text-[#34D399]">
+                              {step.num}
+                            </span>
+                            <div className="min-w-0">
+                              <p className="text-xs font-semibold text-[var(--text-primary)]">
+                                {step.title}
+                              </p>
+                              <p className="mt-0.5 text-[11px] leading-relaxed text-[var(--text-muted)]">
+                                {step.desc}
+                              </p>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                      <a
+                        href="#playground"
+                        onClick={(e) => {
+                          e.preventDefault();
+                          scrollToSection("playground");
+                        }}
+                        className="inline-flex w-full items-center justify-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] py-2 text-xs font-semibold text-[var(--text-primary)] transition-colors hover:border-[#10B981] hover:text-[#165B46] dark:hover:text-[#34D399]"
+                      >
+                        <span>Try a live pause in Playground</span>
+                        <ArrowRightIcon className="h-3.5 w-3.5" />
+                      </a>
+                    </div>
                   ) : (
                     vaultItems.slice(0, 5).map((entry) => (
                       <div
                         key={entry.id}
-                        className="flex items-center justify-between gap-3 rounded-xl border border-[#E6E3DC]/80 bg-[#F6F5F1] px-3.5 py-2.5 text-xs"
+                        className="flex items-center justify-between gap-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3.5 py-2.5 text-xs"
                       >
                         <div className="min-w-0">
-                          <p className="truncate font-medium text-[#141517]">
+                          <p className="truncate font-medium text-[var(--text-primary)]">
                             {entry.item}
                           </p>
-                          <p className="font-mono tabular-nums text-[#57534E]">
+                          <p className="font-mono tabular-nums text-[var(--text-muted)]">
                             ₹{entry.price.toLocaleString("en-IN")}
                           </p>
                         </div>
-                        <span className="shrink-0 rounded-full bg-[#E8F3EE] px-2.5 py-1 font-mono text-[10px] font-medium tabular-nums text-[#1B4D3E]">
+                        <span className="shrink-0 rounded-full border border-[#10B981]/30 bg-[#E8F3EE] px-2.5 py-1 font-mono text-[10px] font-medium tabular-nums text-[#165B46] dark:bg-[#10B981]/12 dark:text-[#34D399]">
                           {formatRemainingTime(entry.vaultUntil)}
                         </span>
                       </div>
                     ))
                   )
                 ) : recentSessions.length === 0 ? (
-                  <p className="py-6 text-center text-xs text-[#78716C]">
-                    No calls yet. Click Place Order in the playground to try one.
-                  </p>
+                  <div className="rounded-2xl border border-dashed border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-4 py-10 text-center text-xs text-[var(--text-muted)]">
+                    No calls yet. Click Place Order in the playground to try
+                    one.
+                  </div>
                 ) : (
                   recentSessions.slice(0, 5).map((entry) => (
                     <div
                       key={entry.id}
-                      className="flex items-center justify-between gap-3 rounded-xl border border-[#E6E3DC]/80 bg-[#F6F5F1] px-3.5 py-2.5 text-xs"
+                      className="flex items-center justify-between gap-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3.5 py-2.5 text-xs"
                     >
                       <div className="min-w-0">
-                        <p className="truncate font-medium text-[#141517]">
+                        <p className="truncate font-medium text-[var(--text-primary)]">
                           {entry.item} (₹{entry.price.toLocaleString("en-IN")})
                         </p>
-                        <p className="text-[#78716C] capitalize">
+                        <p className="capitalize text-[var(--text-faint)]">
                           {entry.convictionScore}% ·{" "}
                           {formatCategory(entry.excuseCategory)}
                         </p>
@@ -681,10 +820,10 @@ export function VaultBentoSection({
                       <span
                         className={`shrink-0 rounded-full px-2.5 py-0.5 text-[10px] font-medium capitalize ${
                           entry.verdict === "vaulted"
-                            ? "bg-[#E8F3EE] text-[#1B4D3E]"
+                            ? "bg-[#E8F3EE] text-[#165B46] dark:bg-[#10B981]/12 dark:text-[#34D399]"
                             : entry.verdict === "unlocked"
-                              ? "bg-[#141517] text-[#FCFBF9]"
-                              : "bg-[#EAE7DF] text-[#57534E]"
+                              ? "bg-[#0F1412] text-[#F3F6F4] dark:bg-[#F3F6F4] dark:text-[#09090B]"
+                              : "bg-[var(--bg-surface)] text-[var(--text-muted)]"
                         }`}
                       >
                         {entry.verdict.replace("_", " ")}
@@ -694,32 +833,39 @@ export function VaultBentoSection({
                 )}
               </div>
             </div>
+
+            <div className="mt-5 flex items-center justify-between border-t border-[var(--border-subtle)] pt-3.5 text-xs text-[var(--text-muted)]">
+              <span>{stats.totalCalls} calls logged</span>
+              <span className="font-mono tabular-nums">
+                {stats.vaultedCount} paused · {stats.unlockedCount} unlocked
+              </span>
+            </div>
           </div>
 
           {/* Bottom-right: UPI & Receipt Scanner (Sarvam Document AI) */}
-          <div className="khudse-card flex flex-col justify-between rounded-[26px] p-6 sm:p-7">
+          <div className="khudse-card flex min-w-0 flex-col justify-between rounded-[24px] p-5 sm:rounded-[26px] sm:p-7">
             <div className="space-y-4">
               <div className="flex items-center justify-between gap-2">
                 <div className="space-y-1">
-                  <span className="inline-flex items-center gap-1 rounded-full border border-[#E8DEC9] bg-[#FBF7EF] px-2.5 py-0.5 text-[10px] font-medium text-[#7C5B2C]">
+                  <p className="inline-flex items-center gap-1.5 text-[10.5px] font-semibold uppercase tracking-[0.12em] text-[#0284C7] dark:text-[#38BDF8]">
                     <ReceiptIcon className="h-3 w-3" />
                     <span>{t.vault.receiptChip}</span>
-                  </span>
-                  <h3 className="text-lg font-semibold tracking-tight text-[#141517]">
+                  </p>
+                  <h3 className="text-lg font-semibold tracking-tight text-[var(--text-primary)]">
                     {t.vault.receiptTitle}
                   </h3>
                 </div>
-                <ReceiptIcon className="h-4 w-4 shrink-0 text-[#78716C]" />
+                <ReceiptIcon className="h-4 w-4 shrink-0 text-[var(--text-faint)]" />
               </div>
 
-              <ul className="space-y-1.5 text-xs text-[#57534E]">
+              <ul className="space-y-1.5 text-xs text-[var(--text-muted)]">
                 {[
                   t.vault.receiptBullet1,
                   t.vault.receiptBullet2,
                   t.vault.receiptBullet3,
                 ].map((line) => (
                   <li key={line} className="flex items-start gap-2">
-                    <CheckCircleIcon className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#1B4D3E]" />
+                    <CheckCircleIcon className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#10B981]" />
                     <span>{line}</span>
                   </li>
                 ))}
@@ -727,24 +873,7 @@ export function VaultBentoSection({
 
               <ReceiptScanDemo />
 
-              <div className="flex flex-wrap items-center gap-1.5 text-[10px] font-medium text-[#57534E]">
-                <span className="rounded-full border border-[#E6E3DC] bg-[#F6F5F1] px-2.5 py-0.5 text-[#141517]">
-                  {t.vault.receiptFlow1}
-                </span>
-                <span aria-hidden="true" className="text-[#A39E93]">
-                  ›
-                </span>
-                <span className="rounded-full border border-[#E6E3DC] bg-[#F6F5F1] px-2.5 py-0.5 text-[#141517]">
-                  {t.vault.receiptFlow2}
-                </span>
-                <span aria-hidden="true" className="text-[#A39E93]">
-                  ›
-                </span>
-                <span className="rounded-full bg-[#141517] px-2.5 py-0.5 text-[#FCFBF9]">
-                  {t.vault.receiptFlow3}
-                </span>
-              </div>
-
+              {/* Upload dropzone with live scanning overlay */}
               <div
                 onDragOver={(e) => {
                   e.preventDefault();
@@ -752,19 +881,23 @@ export function VaultBentoSection({
                 }}
                 onDragLeave={() => setIsDragging(false)}
                 onDrop={handleDrop}
-                onClick={() => fileInputRef.current?.click()}
+                onClick={() => {
+                  if (!scanning) fileInputRef.current?.click();
+                }}
                 role="button"
                 tabIndex={0}
                 onKeyDown={(e) => {
-                  if (e.key === "Enter" || e.key === " ") {
+                  if (!scanning && (e.key === "Enter" || e.key === " ")) {
                     e.preventDefault();
                     fileInputRef.current?.click();
                   }
                 }}
-                className={`flex cursor-pointer flex-col items-center justify-center rounded-2xl border border-dashed px-4 py-5 text-center transition-colors ${
-                  isDragging
-                    ? "border-[#1B4D3E] bg-[#E8F3EE]"
-                    : "border-[#D6D2C9] bg-[#F6F5F1] hover:border-[#1B4D3E]/60 hover:bg-[#F1EFE9]"
+                className={`relative overflow-hidden rounded-2xl border border-dashed px-4 py-5 text-center transition-colors ${
+                  scanning
+                    ? "cursor-wait border-[#10B981] bg-[#E8F3EE]/70 dark:bg-[#10B981]/10"
+                    : isDragging
+                      ? "cursor-pointer border-[#10B981] bg-[#E8F3EE] dark:bg-[#10B981]/12"
+                      : "cursor-pointer border-[var(--border-strong)] bg-[var(--bg-subtle)] hover:border-[#10B981]"
                 }`}
               >
                 <input
@@ -775,30 +908,74 @@ export function VaultBentoSection({
                   onChange={handleFileChange}
                   className="hidden"
                 />
-                <UploadIcon className="h-5 w-5 text-[#1B4D3E]" />
-                <p className="mt-1.5 text-xs font-medium text-[#141517]">
-                  {scanning ? t.vault.scanning : t.vault.dropPrompt}
-                </p>
-                <p className="mt-0.5 text-[11px] text-[#78716C]">
-                  Sarvam Document AI · PNG, JPEG, PDF
-                </p>
+
+                {scanning ? (
+                  <div className="relative flex flex-col items-center justify-center gap-2.5 py-1">
+                    <div className="relative h-14 w-12 overflow-hidden rounded-lg border border-[#10B981]/50 bg-white shadow-sm">
+                      {scanPreviewUrl ? (
+                        <img
+                          src={scanPreviewUrl}
+                          alt="Receipt scanning"
+                          className="h-full w-full object-cover opacity-85"
+                        />
+                      ) : (
+                        <div className="flex h-full w-full items-center justify-center bg-[#E8F3EE]">
+                          <ReceiptIcon className="h-5 w-5 text-[#165B46]" />
+                        </div>
+                      )}
+                      <span className="animate-scan-sweep pointer-events-none absolute inset-x-0 h-0.5 bg-[#10B981] shadow-[0_0_10px_#34D399]" />
+                    </div>
+                    <div className="inline-flex items-center gap-2 text-xs font-semibold text-[#165B46] dark:text-[#34D399]">
+                      <span className="h-3.5 w-3.5 rounded-full border-2 border-current border-t-transparent animate-spin" />
+                      <span>{SCAN_STAGE_MESSAGES[scanStageIdx]}</span>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="flex flex-col items-center justify-center">
+                    <UploadIcon className="h-5 w-5 text-[#165B46] dark:text-[#34D399]" />
+                    <p className="mt-1.5 text-xs font-medium text-[var(--text-primary)]">
+                      {t.vault.dropPrompt}
+                    </p>
+                    <p className="mt-0.5 text-[11px] text-[var(--text-faint)]">
+                      Sarvam Document AI · PNG, JPEG, PDF
+                    </p>
+                  </div>
+                )}
               </div>
 
+              {/* 1-Click Demo UPI Receipt Button */}
+              <button
+                type="button"
+                disabled={scanning}
+                onClick={() => void handleTrySampleReceipt()}
+                className="inline-flex w-full items-center justify-center gap-2 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-2 text-xs font-semibold text-[var(--text-primary)] transition-colors hover:border-[#10B981] hover:bg-[#E8F3EE]/60 hover:text-[#165B46] disabled:opacity-50 dark:hover:bg-[#10B981]/12 dark:hover:text-[#34D399]"
+              >
+                <SparklesIcon className="h-3.5 w-3.5 text-[#165B46] dark:text-[#34D399]" />
+                <span>Try Sample super.money Receipt (₹480)</span>
+              </button>
+
+              {scanSuccessMsg && (
+                <div className="flex items-center gap-2 rounded-xl border border-[#10B981]/30 bg-[#E8F3EE] px-3 py-2 text-xs font-medium text-[#104535] animate-caption-rise dark:bg-[#10B981]/12 dark:text-[#A7F3D0]">
+                  <CheckCircleIcon className="h-4 w-4 shrink-0 text-[#10B981]" />
+                  <span>{scanSuccessMsg}</span>
+                </div>
+              )}
+
               {receiptError && (
-                <div className="mt-3 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800">
+                <div className="rounded-xl border border-rose-300 bg-rose-50 px-3 py-2 text-xs text-rose-800 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-200">
                   {receiptError}
                 </div>
               )}
 
               {topCategories.length > 0 && (
-                <div className="mt-3 flex flex-wrap gap-1.5">
+                <div className="flex flex-wrap gap-1.5">
                   {topCategories.map(([cat, amount]) => (
                     <span
                       key={cat}
-                      className="rounded-full bg-[#F2F0EA] px-2.5 py-0.5 text-[10px] font-medium capitalize text-[#57534E]"
+                      className="rounded-full bg-[var(--bg-subtle)] px-2.5 py-0.5 text-[10px] font-medium capitalize text-[var(--text-muted)]"
                     >
                       {formatCategory(cat)} ·{" "}
-                      <span className="font-mono tabular-nums text-[#141517]">
+                      <span className="font-mono tabular-nums text-[var(--text-primary)]">
                         ₹{amount.toLocaleString("en-IN")}
                       </span>
                     </span>
@@ -806,17 +983,17 @@ export function VaultBentoSection({
                 </div>
               )}
 
-              <div className="mt-4 space-y-2">
+              <div className="space-y-2">
                 {receipts.slice(0, 4).map((receipt) => (
                   <div
                     key={receipt.id}
-                    className="flex items-center justify-between gap-2 border-b border-[#E6E3DC]/70 pb-2 text-xs last:border-b-0 last:pb-0"
+                    className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] pb-2 text-xs last:border-b-0 last:pb-0"
                   >
-                    <span className="truncate font-medium text-[#141517]">
+                    <span className="truncate font-medium text-[var(--text-primary)]">
                       {receipt.merchant}
                     </span>
                     <div className="flex shrink-0 items-center gap-2">
-                      <span className="font-mono tabular-nums text-[#141517]">
+                      <span className="font-mono tabular-nums text-[var(--text-primary)]">
                         ₹{receipt.amount.toLocaleString("en-IN")}
                       </span>
                       <button
@@ -824,7 +1001,7 @@ export function VaultBentoSection({
                         disabled={deletingId === receipt.id}
                         onClick={() => void handleDeleteReceipt(receipt.id)}
                         aria-label={`Delete ${receipt.merchant}`}
-                        className="text-[#A39E93] transition-colors hover:text-[#E11D48] disabled:opacity-40"
+                        className="text-[var(--text-faint)] transition-colors hover:text-[#E11D48] disabled:opacity-40"
                       >
                         <TrashIcon className="h-3.5 w-3.5" />
                       </button>
@@ -834,11 +1011,11 @@ export function VaultBentoSection({
               </div>
             </div>
 
-            <div className="mt-5 flex items-center gap-2 border-t border-[#E6E3DC] pt-3.5 text-xs text-[#57534E]">
-              <span className="h-2 w-2 rounded-full bg-[#1B4D3E]" />
+            <div className="mt-5 flex items-center gap-2 border-t border-[var(--border-subtle)] pt-3.5 text-xs text-[var(--text-muted)]">
+              <span className="h-2 w-2 rounded-full bg-[#10B981]" />
               <span>
                 {t.vault.last7Days} (
-                <span className="font-mono font-medium tabular-nums text-[#141517]">
+                <span className="font-mono font-medium tabular-nums text-[var(--text-primary)]">
                   ₹{last7DaysTotal.toLocaleString("en-IN")}
                 </span>
                 ) factored into live calls
@@ -850,4 +1027,3 @@ export function VaultBentoSection({
     </section>
   );
 }
-

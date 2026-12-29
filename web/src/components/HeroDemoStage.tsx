@@ -34,9 +34,10 @@ const PHASE_TIMINGS: Array<{ phase: DemoPhase; duration: number }> = [
 ];
 
 const ORB_BASE_SIZE = 108;
-// Canvas padSize is Math.round(size * 1.48) inside VoiceOrbCanvas
 const ORB_PAD_HALF = Math.round(ORB_BASE_SIZE * 1.48) / 2;
-const CORNER_SCALE = 0.63; // ~68px visual sphere while perched on top-right corner
+const CORNER_SCALE = 0.63;
+const HERO_VOICE_BARS = [10, 20, 14, 26, 18, 28, 14, 22, 16, 24, 12, 18] as const;
+const CORNER_GAZE = { x: -0.72, y: 0.56 } as const;
 
 export function HeroDemoStage() {
   const { t } = useI18n();
@@ -71,7 +72,6 @@ export function HeroDemoStage() {
   });
   const pulseCounterRef = useRef(1);
 
-  // Pre-decode all 4 WebP assets once on mount so every loop paints instantaneously
   useEffect(() => {
     for (const src of DEMO_IMAGES) {
       const img = new Image();
@@ -103,12 +103,11 @@ export function HeroDemoStage() {
     const or = outer.getBoundingClientRect();
     const sr = stage.getBoundingClientRect();
 
-    // Resting corner spot: cleanly perched on top-right edge of the browser frame
-    const cornerX = sr.right - or.left - 8;
-    const cornerY = sr.top - or.top + 6;
+    const insetX = sr.width < 520 ? 36 : 30;
+    const cornerX = sr.right - or.left - insetX;
+    const cornerY = sr.top - or.top + 32;
     setOrbCornerPt({ x: cornerX, y: cornerY });
 
-    // Center spot inside the dark intercept overlay (matched to orb slot above caption)
     const anchor = orbAnchorRef.current;
     if (anchor) {
       const ar = anchor.getBoundingClientRect();
@@ -117,10 +116,9 @@ export function HeroDemoStage() {
         y: ar.top - or.top + ar.height / 2,
       });
     } else {
-      // Fallback matching flex center inside the 420px content area (below 40px chrome)
       setOrbCenterPt({
         x: sr.left - or.left + sr.width / 2,
-        y: sr.top - or.top + 40 + (sr.height - 40) * 0.36,
+        y: sr.top - or.top + 68 + (sr.height - 68) * 0.36,
       });
     }
   }, []);
@@ -224,54 +222,131 @@ export function HeroDemoStage() {
     phase === "intercept" ||
     phase === "saved";
   const isOverlayActive = phase === "intercept" || phase === "saved";
-  const activeStepIdx = isOverlayActive
-    ? phase === "saved"
-      ? 2
-      : 1
-    : 0;
+  const activeStepIdx = isOverlayActive ? (phase === "saved" ? 2 : 1) : 0;
 
   const orbTarget = isOverlayActive ? orbCenterPt : orbCornerPt;
   const orbTargetScale = isOverlayActive ? 1 : CORNER_SCALE;
 
   return (
-    <div id="how-it-works" className="mx-auto mt-10 max-w-4xl sm:mt-12">
+    <div id="how-it-works" className="mx-auto mt-8 max-w-4xl sm:mt-9">
       <div
         ref={outerRef}
-        className="khudse-stage-sage relative rounded-[28px] p-3 sm:p-5"
+        className="khudse-stage-sage relative overflow-hidden rounded-[28px] p-3 sm:p-5"
       >
-        {/* Fixed-height inner browser window (zero layout shift) */}
         <div
           ref={stageRef}
-          className="khudse-browser relative mx-auto h-[460px] w-full overflow-hidden rounded-[20px] select-none"
+          className="khudse-browser relative mx-auto h-[492px] w-full overflow-hidden rounded-[20px] ring-1 ring-black/8 dark:ring-white/10 select-none sm:h-[460px]"
         >
-          {/* Browser chrome */}
-          <div className="relative z-20 flex h-10 items-center justify-between border-b border-[#E6E3DC] bg-[#F4F2EC] px-4">
-            <div className="flex items-center gap-1.5" aria-hidden="true">
-              <span className="h-2.5 w-2.5 rounded-full bg-[#D6D2C9]" />
-              <span className="h-2.5 w-2.5 rounded-full bg-[#D6D2C9]" />
-              <span className="h-2.5 w-2.5 rounded-full bg-[#D6D2C9]" />
+          {/* Realistic 2-tier macOS Chrome header (68px total) */}
+          <div className="relative z-20 shrink-0 select-none">
+            <div className="flex h-8 items-end gap-2.5 bg-[#E6E5E0] px-3.5 dark:bg-[#141417]">
+              <div className="mb-2 flex items-center gap-1.5" aria-hidden="true">
+                <span className="h-2.5 w-2.5 rounded-full border border-[#E0443E] bg-[#FF5F56]" />
+                <span className="h-2.5 w-2.5 rounded-full border border-[#DEA123] bg-[#FFBD2E]" />
+                <span className="h-2.5 w-2.5 rounded-full border border-[#1AAB29] bg-[#27C93F]" />
+              </div>
+              <div className="flex h-7 max-w-[220px] items-center gap-2 rounded-t-lg bg-[#FFFFFF] px-3 text-[11px] font-medium text-[#0F1412] shadow-[0_-1px_0_rgba(0,0,0,0.04)] dark:bg-[#1B1B20] dark:text-[#FAFAFA]">
+                <span className="h-2 w-2 shrink-0 rounded-full bg-[#165B46] dark:bg-[#34D399]" />
+                <span className="truncate">
+                  {isProductMode
+                    ? "Pulse ANC Earbuds · QuickCart"
+                    : "QuickCart · Browse"}
+                </span>
+                <span className="text-[11px] text-[#78827E]">×</span>
+              </div>
+              <span className="mb-1.5 text-xs text-[#78827E]" aria-hidden="true">
+                +
+              </span>
             </div>
 
-            <div className="truncate rounded-md border border-[#E6E3DC] bg-[#FCFBF9] px-3 py-0.5 font-mono text-[11px] text-[#57534E]">
-              {isProductMode
-                ? "quickcart.app / item / pulse-anc"
-                : "quickcart.app / browse"}
-            </div>
+            <div className="flex h-9 items-center gap-2.5 border-b border-[#DEDCD5] bg-[#FFFFFF] px-3.5 dark:border-[#26262C] dark:bg-[#1B1B20]">
+              <div
+                className="flex items-center gap-2 text-[#78827E]"
+                aria-hidden="true"
+              >
+                <svg
+                  viewBox="0 0 16 16"
+                  className="h-3.5 w-3.5"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.6"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                >
+                  <path d="M10 3.5 5.5 8 10 12.5" />
+                </svg>
+                <svg
+                  viewBox="0 0 16 16"
+                  className="h-3.5 w-3.5 opacity-45"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.6"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                >
+                  <path d="M6 3.5 10.5 8 6 12.5" />
+                </svg>
+                <svg
+                  viewBox="0 0 16 16"
+                  className="h-3.5 w-3.5"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.55"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                >
+                  <path d="M12.5 8a4.5 4.5 0 1 1-1.3-3.2L13 6.5" />
+                  <path d="M13 3.5v3h-3" />
+                </svg>
+              </div>
 
-            <span
-              className={`flex h-6 w-6 items-center justify-center rounded-full transition-all duration-300 ${
-                isOverlayActive
-                  ? "bg-[#1B4D3E] text-[#FCFBF9] ring-4 ring-[#34D399]/25"
-                  : "bg-[#E6E3DC]/70 text-[#57534E]"
-              }`}
-              aria-hidden="true"
-            >
-              <KhudSeMark className="h-3.5 w-3.5" />
-            </span>
+              <div className="flex h-6 min-w-0 flex-1 items-center gap-1.5 rounded-full bg-[#EFEFE9] px-3 font-mono text-[11px] text-[#47524E] dark:bg-[#111114] dark:text-[#A1A1AA]">
+                <svg
+                  viewBox="0 0 16 16"
+                  className="h-3 w-3 shrink-0 text-[#6B7571]"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.5"
+                >
+                  <rect x="3.5" y="7" width="9" height="6" rx="1.5" />
+                  <path d="M5.5 7V5.2a2.5 2.5 0 0 1 5 0V7" />
+                </svg>
+                <span className="truncate">
+                  {isProductMode
+                    ? "quickcart.app/item/pulse-anc"
+                    : "quickcart.app/browse"}
+                </span>
+              </div>
+
+              <div className="flex shrink-0 items-center gap-1.5">
+                <svg
+                  viewBox="0 0 20 20"
+                  className="hidden h-3.5 w-3.5 text-[#57625E] dark:text-[#8FA09A] sm:block"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.6"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                >
+                  <path d="M10 3.5a2 2 0 1 1 2 2h2.5a1 1 0 0 1 1 1V9a2 2 0 1 0 0 4v2.5a1 1 0 0 1-1 1H12a2 2 0 1 1-4 0H5.5a1 1 0 0 1-1-1V13a2 2 0 1 0 0-4V6.5a1 1 0 0 1 1-1H8a2 2 0 0 1 2-2Z" />
+                </svg>
+                <span
+                  className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full transition-all duration-300 ${
+                    isOverlayActive
+                      ? "bg-[#165B46] text-[#F3F6F4] ring-4 ring-[#34D399]/25"
+                      : "bg-[#E6E5E0] text-[#47524E] dark:bg-[#26262C] dark:text-[#A1A1AA]"
+                  }`}
+                  aria-hidden="true"
+                >
+                  <KhudSeMark className="h-3.5 w-3.5" />
+                </span>
+              </div>
+            </div>
           </div>
 
-          {/* Storefront Browse & Product Detail stay permanently mounted (cross-fade only, zero image re-mount/re-decode) */}
-          <div className="relative h-[420px] overflow-hidden bg-[#FCFBF9]">
+          {/* Storefront Browse & Product Detail */}
+          <div className="relative h-[424px] overflow-hidden bg-[#FFFFFF] dark:bg-[#121215] sm:h-[392px]">
             <motion.div
               initial={false}
               animate={{
@@ -284,9 +359,8 @@ export function HeroDemoStage() {
               className="absolute inset-0 grid grid-cols-2 gap-3 p-4 sm:gap-4 sm:p-6"
               style={{ pointerEvents: isProductMode ? "none" : "auto" }}
             >
-              {/* Item 1 */}
-              <div className="rounded-2xl border border-[#EAE7DF] bg-[#FCFBF9] p-2.5 sm:p-3">
-                <div className="aspect-[120/76] w-full overflow-hidden rounded-xl bg-[#F4EBE1]">
+              <div className="rounded-2xl border border-[#E2E0D8] bg-[#FFFFFF] p-2.5 dark:border-[#26262C] dark:bg-[#18181D] sm:p-3">
+                <div className="aspect-[120/76] w-full overflow-hidden rounded-xl bg-[#F4EBE1] dark:bg-[#202026]">
                   <img
                     src={truffleBowlImg}
                     alt="Artisan Truffle Bowl"
@@ -295,18 +369,17 @@ export function HeroDemoStage() {
                     decoding="sync"
                   />
                 </div>
-                <p className="mt-2 truncate text-xs font-semibold text-[#141517] sm:text-sm">
+                <p className="mt-2 truncate text-xs font-semibold text-[#0F1412] dark:text-[#FAFAFA] sm:text-sm">
                   Artisan Truffle Bowl
                 </p>
-                <p className="mt-0.5 text-[11px] text-[#78716C]">
-                  <span className="font-mono font-medium tabular-nums text-[#141517]">
+                <p className="mt-0.5 text-[11px] text-[#6B7571] dark:text-[#A1A1AA]">
+                  <span className="font-mono font-medium tabular-nums text-[#0F1412] dark:text-[#FAFAFA]">
                     ₹480
                   </span>{" "}
                   · 4.8 ★ · 22 mins
                 </p>
               </div>
 
-              {/* Item 2 (Target) */}
               <motion.div
                 ref={card2Ref}
                 animate={
@@ -315,13 +388,13 @@ export function HeroDemoStage() {
                     : { y: 0, scale: 1 }
                 }
                 transition={{ duration: 0.35, ease: EDITORIAL_EASE }}
-                className={`rounded-2xl border bg-[#FCFBF9] p-2.5 transition-shadow duration-300 sm:p-3 ${
+                className={`rounded-2xl border bg-[#FFFFFF] p-2.5 transition-shadow duration-300 dark:bg-[#18181D] sm:p-3 ${
                   phase === "select_card"
-                    ? "border-[#1B4D3E]/60 ring-2 ring-[#1B4D3E]/25 shadow-[0_14px_30px_-14px_rgba(27,77,62,0.28)]"
-                    : "border-[#EAE7DF]"
+                    ? "border-[#165B46] ring-2 ring-[#165B46]/25 shadow-[0_14px_30px_-14px_rgba(22,91,70,0.3)] dark:border-[#34D399] dark:ring-[#34D399]/25"
+                    : "border-[#E2E0D8] dark:border-[#26262C]"
                 }`}
               >
-                <div className="aspect-[120/76] w-full overflow-hidden rounded-xl bg-[#E5EDE9]">
+                <div className="aspect-[120/76] w-full overflow-hidden rounded-xl bg-[#E5EDE9] dark:bg-[#202026]">
                   <img
                     src={pulseEarbudsImg}
                     alt="Pulse ANC Earbuds"
@@ -330,20 +403,19 @@ export function HeroDemoStage() {
                     decoding="sync"
                   />
                 </div>
-                <p className="mt-2 truncate text-xs font-semibold text-[#141517] sm:text-sm">
+                <p className="mt-2 truncate text-xs font-semibold text-[#0F1412] dark:text-[#FAFAFA] sm:text-sm">
                   Pulse ANC Earbuds
                 </p>
-                <p className="mt-0.5 text-[11px] text-[#78716C]">
-                  <span className="font-mono font-medium tabular-nums text-[#141517]">
+                <p className="mt-0.5 text-[11px] text-[#6B7571] dark:text-[#A1A1AA]">
+                  <span className="font-mono font-medium tabular-nums text-[#0F1412] dark:text-[#FAFAFA]">
                     ₹1,499
                   </span>{" "}
                   · 4.7 ★ · Flash deal
                 </p>
               </motion.div>
 
-              {/* Item 3 */}
-              <div className="rounded-2xl border border-[#EAE7DF] bg-[#FCFBF9] p-2.5 sm:p-3">
-                <div className="aspect-[120/76] w-full overflow-hidden rounded-xl bg-[#ECEBE6]">
+              <div className="rounded-2xl border border-[#E2E0D8] bg-[#FFFFFF] p-2.5 dark:border-[#26262C] dark:bg-[#18181D] sm:p-3">
+                <div className="aspect-[120/76] w-full overflow-hidden rounded-xl bg-[#ECEBE6] dark:bg-[#202026]">
                   <img
                     src={cloudstepRunnersImg}
                     alt="Cloudstep Runners"
@@ -352,20 +424,19 @@ export function HeroDemoStage() {
                     decoding="sync"
                   />
                 </div>
-                <p className="mt-2 truncate text-xs font-semibold text-[#141517] sm:text-sm">
+                <p className="mt-2 truncate text-xs font-semibold text-[#0F1412] dark:text-[#FAFAFA] sm:text-sm">
                   Cloudstep Runners
                 </p>
-                <p className="mt-0.5 text-[11px] text-[#78716C]">
-                  <span className="font-mono font-medium tabular-nums text-[#141517]">
+                <p className="mt-0.5 text-[11px] text-[#6B7571] dark:text-[#A1A1AA]">
+                  <span className="font-mono font-medium tabular-nums text-[#0F1412] dark:text-[#FAFAFA]">
                     ₹3,499
                   </span>{" "}
                   · 4.9 ★ · 2 left
                 </p>
               </div>
 
-              {/* Item 4 */}
-              <div className="rounded-2xl border border-[#EAE7DF] bg-[#FCFBF9] p-2.5 sm:p-3">
-                <div className="aspect-[120/76] w-full overflow-hidden rounded-xl bg-[#E9EFE7]">
+              <div className="rounded-2xl border border-[#E2E0D8] bg-[#FFFFFF] p-2.5 dark:border-[#26262C] dark:bg-[#18181D] sm:p-3">
+                <div className="aspect-[120/76] w-full overflow-hidden rounded-xl bg-[#E9EFE7] dark:bg-[#202026]">
                   <img
                     src={matchaBrewImg}
                     alt="Matcha Cold Brew Pack"
@@ -374,11 +445,11 @@ export function HeroDemoStage() {
                     decoding="sync"
                   />
                 </div>
-                <p className="mt-2 truncate text-xs font-semibold text-[#141517] sm:text-sm">
+                <p className="mt-2 truncate text-xs font-semibold text-[#0F1412] dark:text-[#FAFAFA] sm:text-sm">
                   Matcha Cold Brew Pack
                 </p>
-                <p className="mt-0.5 text-[11px] text-[#78716C]">
-                  <span className="font-mono font-medium tabular-nums text-[#141517]">
+                <p className="mt-0.5 text-[11px] text-[#6B7571] dark:text-[#A1A1AA]">
+                  <span className="font-mono font-medium tabular-nums text-[#0F1412] dark:text-[#FAFAFA]">
                     ₹620
                   </span>{" "}
                   · 4.6 ★ · Same day
@@ -395,10 +466,10 @@ export function HeroDemoStage() {
               }}
               transition={{ duration: 0.38, ease: EDITORIAL_EASE }}
               aria-hidden={!isProductMode}
-              className="absolute inset-0 grid h-full grid-cols-1 items-center gap-5 p-6 sm:grid-cols-[1.08fr_1fr] sm:p-9"
+              className="absolute inset-0 grid h-full grid-cols-1 items-center gap-3 p-4 sm:grid-cols-[1.08fr_1fr] sm:gap-5 sm:p-9"
               style={{ pointerEvents: isProductMode ? "auto" : "none" }}
             >
-              <div className="mx-auto aspect-[120/76] w-full max-w-[320px] overflow-hidden rounded-2xl border border-[#E6E3DC] bg-[#E5EDE9]">
+              <div className="mx-auto aspect-[120/76] w-full max-w-[230px] overflow-hidden rounded-2xl border border-[#D8D6CE] bg-[#E5EDE9] dark:border-[#26262C] dark:bg-[#18181D] sm:max-w-[320px]">
                 <img
                   src={pulseEarbudsImg}
                   alt="Pulse ANC Earbuds"
@@ -409,20 +480,20 @@ export function HeroDemoStage() {
               </div>
 
               <div className="space-y-3 text-left sm:space-y-4">
-                <span className="inline-block rounded-full bg-[#F2F0EA] px-2.5 py-0.5 text-[11px] font-medium text-[#57534E]">
+                <span className="inline-block rounded-full bg-[#EFEFE9] px-2.5 py-0.5 text-[11px] font-medium text-[#47524E] dark:bg-[#1A1A1F] dark:text-[#A1A1AA]">
                   Flash deal · Ends tonight
                 </span>
-                <h3 className="font-serif text-2xl leading-tight text-[#141517] sm:text-3xl">
+                <h3 className="font-serif text-2xl leading-tight text-[#0F1412] dark:text-[#FAFAFA] sm:text-3xl">
                   Pulse ANC Earbuds
                 </h3>
-                <p className="text-xs leading-relaxed text-[#57534E] sm:text-sm">
+                <p className="text-xs leading-relaxed text-[#47524E] dark:text-[#A1A1AA] sm:text-sm">
                   Matte Charcoal · 36h battery · Same day delivery
                 </p>
                 <div className="flex items-baseline gap-2.5">
-                  <span className="font-mono text-2xl font-semibold tabular-nums text-[#141517]">
+                  <span className="font-mono text-2xl font-semibold tabular-nums text-[#0F1412] dark:text-[#FAFAFA]">
                     ₹1,499
                   </span>
-                  <span className="font-mono text-xs tabular-nums text-[#78716C] line-through">
+                  <span className="font-mono text-xs tabular-nums text-[#6B7571] line-through">
                     ₹2,999
                   </span>
                 </div>
@@ -433,14 +504,14 @@ export function HeroDemoStage() {
                     phase === "click_buy" ? { scale: 0.95 } : { scale: 1 }
                   }
                   transition={{ duration: 0.16, ease: EDITORIAL_EASE }}
-                  className="inline-flex w-full items-center justify-center rounded-full bg-[#1B4D3E] px-6 py-3 text-sm font-semibold text-[#FCFBF9] shadow-[0_10px_24px_-10px_rgba(27,77,62,0.45)] sm:w-auto"
+                  className="inline-flex w-full items-center justify-center rounded-full bg-[#165B46] px-6 py-3 text-sm font-semibold text-[#F3F6F4] shadow-[0_10px_24px_-10px_rgba(22,91,70,0.45)] sm:w-auto"
                 >
                   {t.hero.demoBuyNow}
                 </motion.div>
               </div>
             </motion.div>
 
-            {/* Dark frosted intercept backdrop (holds an empty anchor slot where the single flying orb lands) */}
+            {/* Dark frosted intercept backdrop */}
             <AnimatePresence>
               {isOverlayActive && (
                 <motion.div
@@ -449,14 +520,43 @@ export function HeroDemoStage() {
                   animate={{ opacity: 1 }}
                   exit={{ opacity: 0 }}
                   transition={{ duration: 0.42, ease: EDITORIAL_EASE }}
-                  className="absolute inset-0 z-20 flex flex-col items-center justify-center gap-3 bg-[#0B0D10]/84 px-6 text-center backdrop-blur-md"
+                  className="absolute inset-0 z-20 flex flex-col items-center justify-center gap-2.5 bg-[#09090B]/88 px-6 text-center backdrop-blur-md"
                 >
-                  {/* Invisible landing pad sized to match the full-size gliding orb */}
                   <div
                     ref={orbAnchorRef}
-                    className="h-[132px] w-[132px] shrink-0"
+                    className="h-[116px] w-[116px] shrink-0"
                     aria-hidden="true"
                   />
+
+                  <div
+                    className="flex h-7 items-center justify-center gap-1.5"
+                    aria-hidden="true"
+                  >
+                    {HERO_VOICE_BARS.map((height, idx) => (
+                      <motion.span
+                        key={idx}
+                        animate={
+                          prefersReduced
+                            ? { scaleY: 0.35 }
+                            : phase === "intercept"
+                              ? { scaleY: [0.28, 1, 0.42, 0.88, 0.28] }
+                              : { scaleY: 0.22 }
+                        }
+                        transition={{
+                          duration: phase === "intercept" ? 1.05 : 0.35,
+                          delay: phase === "intercept" ? idx * 0.055 : 0,
+                          repeat: phase === "intercept" ? Infinity : 0,
+                          ease: "easeInOut",
+                        }}
+                        style={{ height }}
+                        className={`w-1 origin-center rounded-full transition-colors duration-300 ${
+                          phase === "intercept"
+                            ? "bg-[#34D399]"
+                            : "bg-[#34D399]/40"
+                        }`}
+                      />
+                    ))}
+                  </div>
 
                   <motion.p
                     initial={{ opacity: 0, y: 10 }}
@@ -466,7 +566,7 @@ export function HeroDemoStage() {
                       delay: 0.22,
                       ease: EDITORIAL_EASE,
                     }}
-                    className="max-w-md text-balance font-serif text-xl leading-snug text-[#FCFBF9] sm:text-2xl"
+                    className="max-w-md text-balance font-serif text-xl leading-snug text-[#F3F6F4] sm:text-2xl"
                   >
                     “{t.hero.demoCaption}”
                   </motion.p>
@@ -504,7 +604,7 @@ export function HeroDemoStage() {
                     exit={{ opacity: 0 }}
                     transition={{ duration: 0.48, ease: EDITORIAL_EASE }}
                     style={{ left: clickPulse.x - 16, top: clickPulse.y - 16 }}
-                    className="absolute h-8 w-8 rounded-full border-2 border-[#1B4D3E]"
+                    className="absolute h-8 w-8 rounded-full border-2 border-[#165B46] dark:border-[#34D399]"
                   />
                 )}
               </AnimatePresence>
@@ -516,7 +616,7 @@ export function HeroDemoStage() {
                   opacity: cursorVisible ? 1 : 0,
                 }}
                 transition={{ duration: 0.65, ease: EDITORIAL_EASE }}
-                className="absolute left-0 top-0 -translate-x-1 -translate-y-1 drop-shadow-[0_3px_8px_rgba(20,21,23,0.28)]"
+                className="absolute left-0 top-0 -translate-x-1 -translate-y-1 drop-shadow-[0_3px_8px_rgba(15,20,18,0.3)]"
               >
                 <CursorPointerIcon className="h-5 w-5" />
               </motion.div>
@@ -524,7 +624,7 @@ export function HeroDemoStage() {
           )}
         </div>
 
-        {/* Single persistent VoiceOrbCanvas that smoothly glides & grows from top-right corner to overlay center */}
+        {/* Single persistent VoiceOrbCanvas gliding from top-right corner to overlay center */}
         {orbTarget.x > 0 && (
           <motion.div
             initial={false}
@@ -548,6 +648,7 @@ export function HeroDemoStage() {
               micLevel={0}
               isAiSpeaking={phase === "intercept"}
               isUserSpeaking={false}
+              lookTarget={isOverlayActive ? null : CORNER_GAZE}
               size={ORB_BASE_SIZE}
             />
           </motion.div>
@@ -568,12 +669,12 @@ export function HeroDemoStage() {
                 onClick={() => jumpTo(step.target)}
                 className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-medium transition-all ${
                   active
-                    ? "bg-[#141517] text-[#FCFBF9] shadow-[0_6px_16px_-8px_rgba(20,21,23,0.45)]"
-                    : "border border-[#D8E2DC] bg-[#FCFBF9]/80 text-[#57534E] hover:bg-[#FCFBF9] hover:text-[#141517]"
+                    ? "bg-[#0F1412] text-[#F3F6F4] shadow-[0_6px_16px_-8px_rgba(15,20,18,0.45)] dark:bg-[#34D399] dark:text-[#09090B]"
+                    : "border border-[#C4D9CE] bg-white/85 text-[#47524E] hover:bg-white hover:text-[#0F1412] dark:border-[#26262C] dark:bg-[#121215]/85 dark:text-[#A1A1AA] dark:hover:bg-[#1A1A1F] dark:hover:text-[#FAFAFA]"
                 }`}
               >
                 {active && (
-                  <span className="h-1.5 w-1.5 rounded-full bg-[#34D399]" />
+                  <span className="h-1.5 w-1.5 rounded-full bg-[#34D399] dark:bg-[#09090B]" />
                 )}
                 <span>{step.label}</span>
               </button>

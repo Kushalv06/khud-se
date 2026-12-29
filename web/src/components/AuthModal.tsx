@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from "react";
-import { CloseIcon, WaveformMark } from "./Icons";
+import { CloseIcon, KhudSeMark } from "./Icons";
 
 interface AuthModalProps {
   isOpen: boolean;
@@ -42,45 +42,45 @@ export function AuthModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-[#0B0D10]/50 p-4 backdrop-blur-sm animate-overlay-in"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-[#090C0B]/60 p-4 backdrop-blur-sm animate-overlay-in"
       role="dialog"
       aria-modal="true"
       aria-labelledby="auth-modal-title"
       onClick={onClose}
     >
       <div
-        className="khudse-card relative w-full max-w-md rounded-3xl p-7"
+        className="khudse-card relative w-full max-w-md rounded-3xl p-7 text-[var(--text-primary)]"
         onClick={(e) => e.stopPropagation()}
       >
         <button
           type="button"
           onClick={onClose}
           aria-label="Close sign in dialog"
-          className="absolute right-5 top-5 flex h-8 w-8 items-center justify-center rounded-full text-[#57534E] transition-colors hover:bg-[#EFECE5] hover:text-[#141517]"
+          className="absolute right-5 top-5 flex h-8 w-8 items-center justify-center rounded-full text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]"
         >
           <CloseIcon className="h-4 w-4" />
         </button>
 
         <div className="mb-6 flex items-center gap-2.5">
-          <span className="flex h-8 w-8 items-center justify-center rounded-full bg-[#141517] text-[#FCFBF9]">
-            <WaveformMark className="h-4 w-4" />
+          <span className="flex h-8 w-8 items-center justify-center rounded-full bg-[#165B46] text-[#F3F6F4]">
+            <KhudSeMark className="h-4 w-4" />
           </span>
           <h2
             id="auth-modal-title"
-            className="font-serif text-3xl leading-none text-[#141517]"
+            className="font-serif text-3xl leading-none text-[var(--text-primary)]"
           >
             {mode === "register" ? "Create your account" : "Welcome back"}
           </h2>
         </div>
 
-        <div className="mb-5 grid grid-cols-2 rounded-full border border-[#E6E3DC] bg-[#F2F0EA] p-1 text-xs font-medium">
+        <div className="mb-5 grid grid-cols-2 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-1 text-xs font-medium">
           <button
             type="button"
             onClick={() => onModeChange("login")}
             className={`rounded-full py-2 transition-all ${
               mode === "login"
-                ? "bg-[#FCFBF9] text-[#141517] shadow-sm"
-                : "text-[#57534E] hover:text-[#141517]"
+                ? "bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-sm"
+                : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
             }`}
           >
             Sign In
@@ -90,8 +90,8 @@ export function AuthModal({
             onClick={() => onModeChange("register")}
             className={`rounded-full py-2 transition-all ${
               mode === "register"
-                ? "bg-[#FCFBF9] text-[#141517] shadow-sm"
-                : "text-[#57534E] hover:text-[#141517]"
+                ? "bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-sm"
+                : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
             }`}
           >
             Create Account
@@ -99,14 +99,14 @@ export function AuthModal({
         </div>
 
         {error && (
-          <div className="mb-4 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-sm text-rose-800">
+          <div className="mb-4 rounded-xl border border-rose-300 bg-rose-50 px-3.5 py-2.5 text-sm text-rose-800 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-200">
             {error}
           </div>
         )}
 
         <form onSubmit={handleFormSubmit} className="space-y-3.5">
           {mode === "register" && (
-            <label className="block space-y-1.5 text-xs font-medium text-[#57534E]">
+            <label className="block space-y-1.5 text-xs font-medium text-[var(--text-muted)]">
               <span>Full Name</span>
               <input
                 type="text"
@@ -114,12 +114,12 @@ export function AuthModal({
                 value={name}
                 onChange={(e) => setName(e.target.value)}
                 placeholder="Aarav Sharma"
-                className="w-full rounded-xl border border-[#E6E3DC] bg-[#F6F5F1] px-3.5 py-2.5 text-sm text-[#141517] placeholder:text-[#A39E93] focus:border-[#1B4D3E] focus:outline-none"
+                className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3.5 py-2.5 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-faint)] focus:border-[#165B46] focus:outline-none dark:focus:border-[#34D399]"
               />
             </label>
           )}
 
-          <label className="block space-y-1.5 text-xs font-medium text-[#57534E]">
+          <label className="block space-y-1.5 text-xs font-medium text-[var(--text-muted)]">
             <span>Email</span>
             <input
               type="email"
@@ -127,11 +127,11 @@ export function AuthModal({
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               placeholder="you@example.com"
-              className="w-full rounded-xl border border-[#E6E3DC] bg-[#F6F5F1] px-3.5 py-2.5 text-sm text-[#141517] placeholder:text-[#A39E93] focus:border-[#1B4D3E] focus:outline-none"
+              className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3.5 py-2.5 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-faint)] focus:border-[#165B46] focus:outline-none dark:focus:border-[#34D399]"
             />
           </label>
 
-          <label className="block space-y-1.5 text-xs font-medium text-[#57534E]">
+          <label className="block space-y-1.5 text-xs font-medium text-[var(--text-muted)]">
             <span>Password</span>
             <input
               type="password"
@@ -140,14 +140,14 @@ export function AuthModal({
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               placeholder="At least 6 characters"
-              className="w-full rounded-xl border border-[#E6E3DC] bg-[#F6F5F1] px-3.5 py-2.5 text-sm text-[#141517] placeholder:text-[#A39E93] focus:border-[#1B4D3E] focus:outline-none"
+              className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3.5 py-2.5 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-faint)] focus:border-[#165B46] focus:outline-none dark:focus:border-[#34D399]"
             />
           </label>
 
           <button
             type="submit"
             disabled={loading}
-            className="mt-1 w-full rounded-full bg-[#1B4D3E] py-3 text-sm font-semibold text-[#FCFBF9] transition-colors hover:bg-[#143B2F] disabled:opacity-60"
+            className="mt-1 w-full rounded-full bg-[#165B46] py-3 text-sm font-semibold text-[#F3F6F4] transition-colors hover:bg-[#104535] disabled:opacity-60"
           >
             {loading
               ? "Please wait..."
@@ -157,25 +157,24 @@ export function AuthModal({
           </button>
         </form>
 
-        <div className="my-5 flex items-center gap-3 text-[11px] text-[#8A847A]">
-          <span className="h-px flex-1 bg-[#E6E3DC]" />
+        <div className="my-5 flex items-center gap-3 text-[11px] text-[var(--text-faint)]">
+          <span className="h-px flex-1 bg-[var(--border-subtle)]" />
           <span>or explore instantly</span>
-          <span className="h-px flex-1 bg-[#E6E3DC]" />
+          <span className="h-px flex-1 bg-[var(--border-subtle)]" />
         </div>
 
         <button
           type="button"
           disabled={loading}
           onClick={onGuestContinue}
-          className="w-full rounded-full border border-[#E6E3DC] bg-[#FCFBF9] py-2.5 text-sm font-medium text-[#141517] transition-colors hover:bg-[#EFECE5] disabled:opacity-60"
+          className="w-full rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] py-2.5 text-sm font-medium text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-subtle)] disabled:opacity-60"
         >
           Continue as Guest Demo
         </button>
-        <p className="mt-3 text-center text-[11px] text-[#78716C]">
+        <p className="mt-3 text-center text-[11px] text-[var(--text-faint)]">
           Private 2-hour sandbox with a starter goal. No card or signup needed.
         </p>
       </div>
     </div>
   );
 }
-

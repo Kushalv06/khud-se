@@ -5,13 +5,17 @@ import {
   WS_BASE,
   fetchGoals,
   fetchMe,
+  fetchMetricsSummary,
   fetchSessions,
+  fetchVoiceCatalog,
   loginAsGuest,
   loginUser,
   registerUser,
+  type BulbulVoiceItem,
   type DebateSessionItem,
   type GoalItem,
   type GoalStats,
+  type MetricsSummaryResponse,
   type UserProfile,
 } from "./lib/api";
 import { Pcm16Downsampler } from "./lib/resample";
@@ -19,7 +23,10 @@ import { PcmPlayer, type AiMood } from "./lib/pcmPlayer";
 import { getThresholdForLevel } from "./lib/languages";
 import { Navbar } from "./components/Navbar";
 import { AuthModal } from "./components/AuthModal";
+import { AcousticRings } from "./components/AcousticRings";
 import { HeroDemoStage } from "./components/HeroDemoStage";
+import { FeaturesSection } from "./components/FeaturesSection";
+import { BenchmarksSection } from "./components/BenchmarksSection";
 import { Reveal } from "./components/MotionPrimitives";
 import { VoiceOrbCanvas } from "./components/VoiceOrbCanvas";
 import { useI18n } from "./i18n/I18nContext";
@@ -37,8 +44,13 @@ import {
 } from "./components/LiveCallOverlay";
 import { VoiceStudioSection } from "./components/VoiceStudioSection";
 import { VaultBentoSection } from "./components/VaultBentoSection";
-import { ExtensionBanner } from "./components/ExtensionBanner";
-import { ArrowRightIcon, CloseIcon, KhudSeMark, PhoneCallIcon } from "./components/Icons";
+import { ExtensionSection, SiteFooter } from "./components/ExtensionBanner";
+import {
+  ArrowRightIcon,
+  CloseIcon,
+  KhudSeMark,
+  PhoneCallIcon,
+} from "./components/Icons";
 
 const WS_DEBATE_URL = `${WS_BASE}/ws/debate`;
 
@@ -111,7 +123,7 @@ function getErrorMessage(err: unknown): string {
 
 export default function App() {
   const { t } = useI18n();
-  // Auth state
+
   const [token, setToken] = useState<string | null>(() =>
     localStorage.getItem(TOKEN_STORAGE_KEY)
   );
@@ -123,7 +135,6 @@ export default function App() {
     "login"
   );
 
-  // Goals, Vault & History state
   const [goals, setGoals] = useState<GoalItem[]>([]);
   const [activeGoal, setActiveGoal] = useState<GoalItem | null>(null);
   const [stats, setStats] = useState<GoalStats>({
@@ -134,14 +145,12 @@ export default function App() {
   });
   const [vaultItems, setVaultItems] = useState<DebateSessionItem[]>([]);
   const [recentSessions, setRecentSessions] = useState<DebateSessionItem[]>([]);
+  const [voiceCatalog, setVoiceCatalog] = useState<BulbulVoiceItem[]>([]);
+  const [metricsSummary, setMetricsSummary] =
+    useState<MetricsSummaryResponse | null>(null);
 
-  // Playground setup state
   const [startLang, setStartLang] = useState("en-IN");
   const [voiceMode, setVoiceMode] = useState<VoiceMode>("bulbul");
-  const [initialCustomItem, setInitialCustomItem] = useState<{
-    item: string;
-    price: number;
-  } | null>(null);
   const [extensionCall, setExtensionCall] = useState<{
     item: string;
     price: number;
@@ -161,7 +170,6 @@ export default function App() {
   const [lastVerdictBanner, setLastVerdictBanner] =
     useState<VerdictBannerState | null>(null);
 
-  // Live call state
   const [callStatus, setCallStatus] = useState<
     "idle" | "connecting" | "live" | "stopping"
   >("idle");
@@ -181,10 +189,10 @@ export default function App() {
   );
   const [verdict, setVerdict] = useState<CallVerdictState | null>(null);
   const [callError, setCallError] = useState<string | null>(null);
+  const [showColdStartNote, setShowColdStartNote] = useState(false);
   const [micMuted, setMicMuted] = useState(false);
   const [noisyRoomMode, setNoisyRoomMode] = useState(false);
 
-  // Audio / WS refs
   const wsRef = useRef<WebSocket | null>(null);
   const captureCtxRef = useRef<AudioContext | null>(null);
   const playbackCtxRef = useRef<AudioContext | null>(null);
@@ -197,25 +205,39 @@ export default function App() {
   const downsamplerRef = useRef<Pcm16Downsampler | null>(null);
   const stoppingRef = useRef(false);
   const callStartedRef = useRef(false);
+  const hasServerErrorRef = useRef(false);
   const blockedThroughTurnIdRef = useRef(0);
   const highestAiTurnIdRef = useRef(0);
   const userPickedVoiceRef = useRef(false);
   const verdictTimerRef = useRef<number | null>(null);
   const callItemRef = useRef("");
-  const callStatusRef = useRef<"idle" | "connecting" | "live" | "stopping">("idle");
+  const lastCallPayloadRef = useRef<{ item: string; price: number } | null>(
+    null
+  );
+  const callStatusRef = useRef<"idle" | "connecting" | "live" | "stopping">(
+    "idle"
+  );
   const isAiGeneratingRef = useRef(false);
   const tokenRef = useRef<string | null>(token);
+  const userRef = useRef<UserProfile | null>(user);
   const micMutedRef = useRef(false);
   const noisyRoomModeRef = useRef(false);
 
   callStatusRef.current = callStatus;
   isAiGeneratingRef.current = isAiGenerating;
   tokenRef.current = token;
+  userRef.current = user;
   micMutedRef.current = micMuted;
   noisyRoomModeRef.current = noisyRoomMode;
 
   const hasClonedVoice = Boolean(user?.voiceId);
   const threshold = getThresholdForLevel(user?.strictnessLevel ?? 3);
+
+  const activeSpeakerName = (() => {
+    if (!user?.defaultSpeaker) return null;
+    const match = voiceCatalog.find((v) => v.id === user.defaultSpeaker);
+    return match ? `${match.name} · ${match.languageLabel}` : user.defaultSpeaker;
+  })();
 
   const refreshAccountData = useCallback(async (activeToken: string) => {
     try {
@@ -233,13 +255,46 @@ export default function App() {
     }
   }, []);
 
+  // Load public catalog + live telemetry summary once on mount
+  useEffect(() => {
+    if (isEmbedMode) return;
+    let cancelled = false;
+    fetchVoiceCatalog()
+      .then((res) => {
+        if (!cancelled) setVoiceCatalog(res.voices);
+      })
+      .catch(() => {});
+    fetchMetricsSummary()
+      .then((res) => {
+        if (!cancelled) setMetricsSummary(res);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [isEmbedMode]);
+
+  useEffect(() => {
+    if (callStatus !== "connecting" || callError || !overlayOpen) {
+      setShowColdStartNote(false);
+      return;
+    }
+    const timer = window.setTimeout(() => setShowColdStartNote(true), 5000);
+    return () => window.clearTimeout(timer);
+  }, [callStatus, callError, overlayOpen]);
+
   // Restore session on initial load
   useEffect(() => {
     if (!token) {
       setUser(null);
       setGoals([]);
       setActiveGoal(null);
-      setStats({ totalSaved: 0, totalCalls: 0, vaultedCount: 0, unlockedCount: 0 });
+      setStats({
+        totalSaved: 0,
+        totalCalls: 0,
+        vaultedCount: 0,
+        unlockedCount: 0,
+      });
       setVaultItems([]);
       setRecentSessions([]);
       return;
@@ -275,7 +330,6 @@ export default function App() {
     );
   }, [token, isEmbedMode]);
 
-  // Embedded iframe handshake when launched directly over a checkout page
   useEffect(() => {
     if (!isEmbedMode || window.parent === window) return;
 
@@ -289,7 +343,10 @@ export default function App() {
         return;
       }
       const receivedToken = (data as { token?: unknown }).token;
-      if (typeof receivedToken === "string" && receivedToken.trim().length > 0) {
+      if (
+        typeof receivedToken === "string" &&
+        receivedToken.trim().length > 0
+      ) {
         const cleaned = receivedToken.trim();
         localStorage.setItem(TOKEN_STORAGE_KEY, cleaned);
         setToken(cleaned);
@@ -304,7 +361,6 @@ export default function App() {
     };
   }, [isEmbedMode]);
 
-  // URL param support for Piece 8 Chrome Extension (?item=...&price=...&source=extension)
   useEffect(() => {
     if (isEmbedMode) return;
     const params = new URLSearchParams(window.location.search);
@@ -315,7 +371,6 @@ export default function App() {
       const parsed = Number(paramPriceRaw ?? 0);
       const safePrice =
         Number.isFinite(parsed) && parsed >= 0 ? Math.round(parsed) : 0;
-      setInitialCustomItem({ item: paramItem, price: safePrice });
       if (fromExtension) {
         setExtensionCall({ item: paramItem, price: safePrice });
       } else {
@@ -326,7 +381,7 @@ export default function App() {
         }, 220);
       }
     }
-  }, []);
+  }, [isEmbedMode]);
 
   const clearExtensionQueryParams = useCallback(() => {
     try {
@@ -340,7 +395,6 @@ export default function App() {
     }
   }, []);
 
-  // Keep starting language & voice mode synced while idle
   useEffect(() => {
     if (user?.defaultLang && callStatus === "idle") {
       setStartLang(user.defaultLang);
@@ -406,7 +460,10 @@ export default function App() {
       ws.onmessage = null;
       ws.onerror = null;
       ws.onclose = null;
-      if (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING) {
+      if (
+        ws.readyState === WebSocket.OPEN ||
+        ws.readyState === WebSocket.CONNECTING
+      ) {
         ws.close(1000, "Call ended");
       }
     }
@@ -494,8 +551,9 @@ export default function App() {
     void handleEndCall();
   }, [handleEndCall]);
 
-  async function ensureGuestSession(): Promise<string> {
-    const existingToken = token ?? localStorage.getItem(TOKEN_STORAGE_KEY);
+  const ensureGuestSession = useCallback(async (): Promise<string> => {
+    const existingToken =
+      tokenRef.current ?? localStorage.getItem(TOKEN_STORAGE_KEY);
     if (existingToken) {
       try {
         const { user: existingUser } = await fetchMe(existingToken);
@@ -514,7 +572,7 @@ export default function App() {
     setUser(response.user);
     void refreshAccountData(response.token);
     return response.token;
-  }
+  }, [refreshAccountData]);
 
   async function handleTryLiveDemo() {
     setAuthLoading(true);
@@ -587,8 +645,6 @@ export default function App() {
   async function handlePlaceOrder(payload: { item: string; price: number }) {
     if (callStatus !== "idle") return;
 
-    // USER GESTURE RULE: create/resume AudioContexts and request mic
-    // synchronously inside the click handler BEFORE any async loginAsGuest() await.
     const captureCtx = new AudioContext({ sampleRate: 16000 });
     const playbackCtx = new AudioContext({ sampleRate: 24000 });
     const captureResumePromise = captureCtx.resume();
@@ -607,6 +663,8 @@ export default function App() {
     const effectiveVoiceMode: VoiceMode =
       voiceMode === "clone" && hasClonedVoice ? "clone" : "bulbul";
 
+    lastCallPayloadRef.current = { item: trimmedItem, price: safePrice };
+    hasServerErrorRef.current = false;
     clearVerdictTimer();
     lastVerdictOutcomeRef.current = null;
     callItemRef.current = trimmedItem;
@@ -665,6 +723,7 @@ export default function App() {
       if (stoppingRef.current || wsRef.current !== ws) {
         return;
       }
+      const preferredSpeaker = userRef.current?.defaultSpeaker;
       ws.send(
         JSON.stringify({
           type: "start_call",
@@ -672,6 +731,7 @@ export default function App() {
           price: safePrice,
           languageCode: startLang,
           voiceMode: effectiveVoiceMode,
+          ...(preferredSpeaker ? { bulbulSpeaker: preferredSpeaker } : {}),
         })
       );
       callStartedRef.current = true;
@@ -720,7 +780,8 @@ export default function App() {
           playerRef.current?.setMood(msg.mood);
           setMessages((prev) => {
             const idx = prev.findIndex(
-              (entry) => entry.role === "assistant" && entry.turnId === msg.turnId
+              (entry) =>
+                entry.role === "assistant" && entry.turnId === msg.turnId
             );
             if (idx === -1) {
               return [
@@ -767,7 +828,8 @@ export default function App() {
           setIsAiGenerating(true);
           setMessages((prev) => {
             const idx = prev.findIndex(
-              (entry) => entry.role === "assistant" && entry.turnId === msg.turnId
+              (entry) =>
+                entry.role === "assistant" && entry.turnId === msg.turnId
             );
             if (idx === -1) {
               return [
@@ -864,6 +926,7 @@ export default function App() {
           break;
         }
         case "error":
+          hasServerErrorRef.current = true;
           setCallError(msg.message);
           break;
         default:
@@ -873,7 +936,11 @@ export default function App() {
 
     ws.onerror = () => {
       if (!stoppingRef.current) {
-        setCallError("Connection error on live call.");
+        setCallError((prev) =>
+          prev && prev.trim().length > 0
+            ? prev
+            : "Connection error on live call."
+        );
       }
     };
 
@@ -886,6 +953,15 @@ export default function App() {
           prev && prev.trim().length > 0
             ? prev
             : event.reason || "Call limit reached. Please try again later."
+        );
+      } else if (
+        (event.code === 1005 || event.code === 1006) &&
+        !hasServerErrorRef.current
+      ) {
+        setCallError((prev) =>
+          prev && prev.trim().length > 0
+            ? prev
+            : "Connection dropped. Tap Restart Call to reconnect."
         );
       }
       void releaseCallResources(false).then(() => {
@@ -953,7 +1029,6 @@ export default function App() {
         activeWs.send(audioPayload);
       };
 
-      // Keep micAnalyser in parallel so the worklet receives raw mic frames directly.
       sourceNode.connect(workletNode);
       sourceNode.connect(micAnalyser);
       workletNode.connect(silentGain);
@@ -982,11 +1057,29 @@ export default function App() {
     activeWs.send(JSON.stringify({ type: "manual_vault" }));
   }
 
+  const handleRetryCall = useCallback(() => {
+    const last = lastCallPayloadRef.current;
+    if (last && callStatusRef.current === "idle") {
+      void handlePlaceOrder(last);
+    }
+  }, []);
+
   const isCallActive = callStatus === "connecting" || callStatus === "live";
+
+  const hasMeasuredLatency =
+    Boolean(metricsSummary) &&
+    (metricsSummary?.sampleSize ?? 0) >= 5 &&
+    typeof metricsSummary?.latencyMs.totalTtfa.p50 === "number";
+
+  const heroLatencyHeadline = hasMeasuredLatency
+    ? metricsSummary!.latencyMs.totalTtfa.p50! >= 1000
+      ? `${(metricsSummary!.latencyMs.totalTtfa.p50! / 1000).toFixed(2)}s`
+      : `${Math.round(metricsSummary!.latencyMs.totalTtfa.p50!)}ms`
+    : "Live";
 
   if (isEmbedMode) {
     return (
-      <div className="fixed inset-0 flex flex-col items-center justify-center bg-[#0B0D10]/92 px-6 text-center text-[#FCFBF9] backdrop-blur-2xl">
+      <div className="fixed inset-0 flex flex-col items-center justify-center bg-[#090C0B]/92 px-6 text-center text-[#F3F6F4] backdrop-blur-2xl">
         {!overlayOpen ? (
           <div className="flex w-full max-w-sm flex-col items-center gap-4">
             <VoiceOrbCanvas
@@ -1002,7 +1095,7 @@ export default function App() {
               <p className="text-xs font-medium text-[#34D399]">
                 KhudSe · Inner Voice
               </p>
-              <h1 className="text-balance font-serif text-2xl leading-snug text-[#FCFBF9]">
+              <h1 className="text-balance font-serif text-2xl leading-snug text-[#F3F6F4]">
                 {embedPayload.item}
               </h1>
               {embedPayload.price > 0 && (
@@ -1022,7 +1115,7 @@ export default function App() {
               type="button"
               disabled={isCallActive}
               onClick={() => void handlePlaceOrder(embedPayload)}
-              className="mt-2 inline-flex w-full items-center justify-center gap-2 rounded-full bg-[#1B4D3E] py-3.5 text-sm font-semibold text-[#FCFBF9] shadow-[0_10px_28px_-10px_rgba(27,77,62,0.75)] transition-colors hover:bg-[#143B2F] disabled:opacity-60"
+              className="mt-2 inline-flex w-full items-center justify-center gap-2 rounded-full bg-[#165B46] py-3.5 text-sm font-semibold text-[#F3F6F4] shadow-[0_10px_28px_-10px_rgba(22,91,70,0.75)] transition-colors hover:bg-[#104535] disabled:opacity-60"
             >
               <PhoneCallIcon className="h-4 w-4" />
               <span>Tap to Speak</span>
@@ -1062,6 +1155,7 @@ export default function App() {
           onManualVault={handleManualVault}
           onEndCall={() => void handleEndCall()}
           onDismissVerdict={handleDismissVerdict}
+          onRetryCall={handleRetryCall}
           micMuted={micMuted}
           noisyRoomMode={noisyRoomMode}
           onToggleMute={() => setMicMuted((prev) => !prev)}
@@ -1072,7 +1166,7 @@ export default function App() {
   }
 
   return (
-    <div className="relative min-h-screen bg-[#F6F5F1] text-[#141517]">
+    <div className="relative min-h-screen overflow-x-clip bg-[var(--bg-canvas)] text-[var(--text-primary)] transition-colors duration-300">
       {/* Subtle global paper grain */}
       <div
         className="paper-grain pointer-events-none fixed inset-0 z-0"
@@ -1091,24 +1185,35 @@ export default function App() {
         onLogout={handleLogout}
       />
 
-      {/* One-click Incoming Inner Voice Call handoff card when launched from the Chrome extension */}
+      {/* Cold-start floating indicator while connecting */}
+      {showColdStartNote && overlayOpen && callStatus === "connecting" && (
+        <div
+          className="fixed bottom-6 left-1/2 z-[60] -translate-x-1/2 animate-caption-rise rounded-full border border-[#34D399]/35 bg-[#0F1412]/94 px-4 py-2 text-xs font-medium text-[#ECFDF5] shadow-xl backdrop-blur-md"
+          role="status"
+          aria-live="polite"
+        >
+          Waking up server... first call can take ~20s
+        </div>
+      )}
+
+      {/* One-click Incoming Inner Voice Call handoff card when launched from Chrome extension */}
       {extensionCall && !overlayOpen && (
         <div
           className="fixed inset-x-3 top-20 z-50 mx-auto max-w-md animate-caption-rise sm:inset-x-4"
           role="dialog"
           aria-label="Incoming Inner Voice Call"
         >
-          <div className="rounded-3xl border border-white/12 bg-[#141517]/96 p-5 text-[#FCFBF9] shadow-[0_24px_60px_-18px_rgba(0,0,0,0.55)] backdrop-blur-xl">
+          <div className="rounded-3xl border border-white/12 bg-[#0F1412]/96 p-5 text-[#F3F6F4] shadow-[0_24px_60px_-18px_rgba(0,0,0,0.55)] backdrop-blur-xl">
             <div className="flex items-start justify-between gap-3">
               <div className="flex items-center gap-2.5">
-                <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[#1B4D3E] text-[#FCFBF9]">
+                <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[#165B46] text-[#F3F6F4]">
                   <KhudSeMark className="h-4 w-4" />
                 </span>
                 <div className="min-w-0">
                   <p className="text-[11px] font-medium text-[#34D399]">
                     Incoming Inner Voice Call
                   </p>
-                  <p className="truncate font-serif text-lg leading-snug text-[#FCFBF9]">
+                  <p className="truncate font-serif text-lg leading-snug text-[#F3F6F4]">
                     {extensionCall.item}
                   </p>
                 </div>
@@ -1141,7 +1246,7 @@ export default function App() {
                 clearExtensionQueryParams();
                 void handlePlaceOrder(payload);
               }}
-              className="mt-4 inline-flex w-full items-center justify-center gap-2 rounded-full bg-[#1B4D3E] py-3 text-sm font-semibold text-[#FCFBF9] shadow-[0_10px_24px_-10px_rgba(27,77,62,0.65)] transition-colors hover:bg-[#143B2F] disabled:opacity-60"
+              className="mt-4 inline-flex w-full items-center justify-center gap-2 rounded-full bg-[#165B46] py-3 text-sm font-semibold text-[#F3F6F4] shadow-[0_10px_24px_-10px_rgba(22,91,70,0.65)] transition-colors hover:bg-[#104535] disabled:opacity-60"
             >
               <PhoneCallIcon className="h-4 w-4" />
               <span>Answer Call Now</span>
@@ -1151,32 +1256,36 @@ export default function App() {
       )}
 
       <main className="relative z-10">
-        {/* Section 1: Hero */}
+        {/* Section 1: Hero + Interactive Demo Stage + 3-column Highlight Strip */}
         <section
           id="top"
-          className="relative px-5 pb-16 pt-28 text-center sm:px-8 sm:pb-24 sm:pt-32"
+          className="relative px-4 pb-10 pt-24 text-center sm:px-8 sm:pb-14 sm:pt-28"
         >
-          <div className="mx-auto max-w-5xl">
+          <AcousticRings className="pointer-events-none absolute inset-x-0 top-0 h-[560px] opacity-60 dark:opacity-25" />
+
+          <div className="relative mx-auto max-w-5xl">
             <Reveal y={14}>
-              <h1 className="mx-auto max-w-3xl font-serif text-[2.75rem] font-normal leading-[1.04] tracking-[-0.03em] text-[#141517] sm:text-[4.25rem]">
+              <h1 className="mx-auto max-w-3xl font-serif text-[2.3rem] font-normal leading-[1.04] tracking-[-0.03em] text-[var(--text-primary)] sm:text-[4.15rem]">
                 {t.hero.titleLine1}
                 <br />
-                <span className="text-[#57534E]">{t.hero.titlePrefix2} </span>
-                <em className="font-serif italic text-[#1B4D3E]">
+                <span className="text-[var(--text-muted)]">
+                  {t.hero.titlePrefix2}{" "}
+                </span>
+                <em className="font-serif italic text-[#165B46] dark:text-[#34D399]">
                   {t.hero.titleAccent}
                 </em>
               </h1>
 
-              <p className="mx-auto mt-4 max-w-xl text-sm leading-relaxed text-[#57534E] sm:text-base">
+              <p className="mx-auto mt-4 max-w-xl text-sm leading-relaxed text-[var(--text-muted)] sm:text-base">
                 {t.hero.subtitle}
               </p>
 
-              <div className="mt-7 flex flex-wrap items-center justify-center gap-3">
+              <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
                 <button
                   type="button"
                   disabled={authLoading}
                   onClick={() => void handleTryLiveDemo()}
-                  className="inline-flex items-center gap-2 rounded-full bg-[#141517] px-6 py-3 text-sm font-medium text-[#FCFBF9] khudse-pill-shadow transition-all hover:bg-[#1B4D3E] disabled:opacity-60"
+                  className="inline-flex items-center gap-2 rounded-full bg-[#0F1412] px-6 py-3 text-sm font-medium text-[#F3F6F4] khudse-pill-shadow transition-all hover:bg-[#165B46] disabled:opacity-60 dark:bg-[#34D399] dark:text-[#090C0B] dark:hover:bg-[#6EE7B7]"
                 >
                   <span>
                     {authLoading ? t.nav.starting : t.hero.ctaPrimary}
@@ -1186,31 +1295,91 @@ export default function App() {
 
                 <a
                   href="#voice-studio"
-                  className="inline-flex items-center rounded-full border border-[#E6E3DC] bg-[#FCFBF9] px-6 py-3 text-sm font-medium text-[#141517] khudse-pill-shadow transition-colors hover:bg-[#EFECE5]"
+                  className="inline-flex items-center rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-6 py-3 text-sm font-medium text-[var(--text-primary)] khudse-pill-shadow transition-colors hover:bg-[var(--bg-subtle)]"
                 >
                   {t.hero.ctaSecondary}
                 </a>
               </div>
 
-              <p className="mt-4 text-xs text-[#78716C]">{t.hero.metaNote}</p>
+              <p className="mt-3.5 text-xs text-[var(--text-faint)]">
+                {t.hero.metaNote}
+              </p>
             </Reveal>
 
             <Reveal delay={0.12}>
               <HeroDemoStage />
             </Reveal>
+
+            {/* Clean 3-column editorial highlight strip directly below HeroDemoStage */}
+            <Reveal
+              delay={0.16}
+              className="mx-auto mt-10 max-w-4xl border-t border-[var(--border-subtle)] pt-8 text-center sm:text-left"
+            >
+              <div className="grid gap-6 sm:grid-cols-3 sm:gap-8">
+                <div className="space-y-1">
+                  <p className="font-mono text-2xl font-semibold tabular-nums text-[#165B46] dark:text-[#34D399] sm:text-3xl">
+                    {heroLatencyHeadline}
+                  </p>
+                  <p className="text-sm font-medium text-[var(--text-primary)]">
+                    {hasMeasuredLatency
+                      ? "Median voice turn response"
+                      : "Real-time voice pipeline"}
+                  </p>
+                  <p className="text-xs text-[var(--text-muted)]">
+                    Saaras v4 streaming STT + Bulbul v4 Flash
+                  </p>
+                </div>
+
+                <div className="space-y-1">
+                  <p className="font-mono text-2xl font-semibold tabular-nums text-[var(--text-primary)] sm:text-3xl">
+                    12
+                  </p>
+                  <p className="text-sm font-medium text-[var(--text-primary)]">
+                    Indian languages live
+                  </p>
+                  <p className="text-xs text-[var(--text-muted)]">
+                    Auto-detected mid-call with natural code-mixing
+                  </p>
+                </div>
+
+                <div className="space-y-1">
+                  <p className="font-mono text-2xl font-semibold tabular-nums text-[#0284C7] dark:text-[#38BDF8] sm:text-3xl">
+                    8+
+                  </p>
+                  <p className="text-sm font-medium text-[var(--text-primary)]">
+                    Sarvam AI APIs working as one
+                  </p>
+                  <p className="text-xs text-[var(--text-muted)]">
+                    Speech, 105B, Prism, Token Factory, Dictate & Doc AI
+                  </p>
+                </div>
+              </div>
+
+              <div className="mt-6 text-center">
+                <a
+                  href="#benchmarks"
+                  className="inline-flex items-center gap-1.5 text-xs font-medium text-[#165B46] transition-colors hover:text-[#104535] dark:text-[#34D399] dark:hover:text-[#6EE7B7]"
+                >
+                  <span>View live p50 / p95 telemetry</span>
+                  <ArrowRightIcon className="h-3.5 w-3.5" />
+                </a>
+              </div>
+            </Reveal>
           </div>
         </section>
 
-        {/* Section 2: Embedded Checkout Playground */}
+        {/* Section 2: Chrome Extension Download & Install Demo */}
+        <ExtensionSection />
+
+        {/* Section 3: Embedded Checkout Playground */}
         <CheckoutPlayground
-          activeGoal={activeGoal}
           hasClonedVoice={hasClonedVoice}
+          activeSpeakerName={activeSpeakerName}
           startLang={startLang}
           voiceMode={voiceMode}
           isCallActive={isCallActive}
           error={overlayOpen ? null : callError}
           lastVerdict={lastVerdictBanner}
-          initialCustomItem={initialCustomItem}
           onStartLangChange={(lang) => {
             setStartLang(lang);
             setActiveLang(lang);
@@ -1223,19 +1392,15 @@ export default function App() {
           onClearVerdict={() => setLastVerdictBanner(null)}
         />
 
-        {/* Section 3: Voice Studio & Tone */}
+        {/* Section 4: Voice Studio & Tone */}
         <VoiceStudioSection
           token={token}
           user={user}
           onUserUpdate={(updated) => setUser(updated)}
-          onRequireAuth={() => {
-            setAuthError(null);
-            setAuthModalMode("login");
-            setAuthModalOpen(true);
-          }}
+          onEnsureSession={ensureGuestSession}
         />
 
-        {/* Section 4: Goals, Vault & Receipt Scanner Bento */}
+        {/* Section 5: Goals, Vault & Receipt Scanner Bento */}
         <VaultBentoSection
           token={token}
           user={user}
@@ -1247,16 +1412,21 @@ export default function App() {
           onGoalsUpdated={async () => {
             if (token) await refreshAccountData(token);
           }}
-          onRequireAuth={() => {
-            setAuthError(null);
-            setAuthModalMode("login");
-            setAuthModalOpen(true);
-          }}
+          onEnsureSession={ensureGuestSession}
+        />
+
+        {/* Section 6: Features Showcase */}
+        <FeaturesSection />
+
+        {/* Section 7: Live Production Benchmarks */}
+        <BenchmarksSection
+          initialMetrics={metricsSummary}
+          onMetricsLoaded={(data) => setMetricsSummary(data)}
         />
       </main>
 
-      {/* Footer: Extension Banner */}
-      <ExtensionBanner />
+      {/* Closing Footer: Sarvam Stack & Single-Line Wordmark */}
+      <SiteFooter />
 
       {/* Sign In / Register Modal */}
       <AuthModal
@@ -1296,6 +1466,7 @@ export default function App() {
         onManualVault={handleManualVault}
         onEndCall={() => void handleEndCall()}
         onDismissVerdict={handleDismissVerdict}
+        onRetryCall={handleRetryCall}
         micMuted={micMuted}
         noisyRoomMode={noisyRoomMode}
         onToggleMute={() => setMicMuted((prev) => !prev)}

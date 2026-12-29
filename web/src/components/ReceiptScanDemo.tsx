@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import { useI18n } from "../i18n/I18nContext";
-import { CheckCircleIcon, ReceiptIcon } from "./Icons";
+import { CheckCircleIcon } from "./Icons";
 import { EDITORIAL_EASE } from "./MotionPrimitives";
 
 type ScanPhase = "drop" | "scan" | "extracted";
@@ -34,54 +34,86 @@ export function ReceiptScanDemo() {
 
   return (
     <div
-      className="khudse-stage-amber relative h-[172px] w-full overflow-hidden rounded-2xl select-none"
-      aria-label="Receipt scanning preview"
+      className="relative h-[196px] w-full overflow-hidden rounded-2xl border border-[#2563EB]/30 bg-gradient-to-br from-[#1D4ED8] via-[#2563EB] to-[#1E40AF] select-none"
+      aria-label="super.money UPI receipt scanning preview"
     >
-      {/* Receipt card dropping into center frame */}
+      {/* Top receipt dispenser slot */}
+      <div className="mx-auto mt-3 h-2 w-[238px] rounded-full bg-[#172554]/80" />
+
+      {/* Realistic super.money receipt slip */}
       <motion.div
         initial={false}
         animate={
-          phase === "drop"
-            ? { y: 0, opacity: 1, scale: 1 }
-            : phase === "scan"
-              ? { y: 0, opacity: 1, scale: 1 }
-              : { y: -4, opacity: 0.55, scale: 0.96 }
+          phase === "extracted"
+            ? { y: -6, opacity: 0.52, scale: 0.96 }
+            : { y: 0, opacity: 1, scale: 1 }
         }
-        transition={{ duration: 0.55, ease: EDITORIAL_EASE }}
-        className="absolute left-1/2 top-4 w-[212px] -translate-x-1/2 overflow-hidden rounded-xl border border-[#E6E0D3] bg-[#FCFBF9] p-3.5 shadow-[0_12px_28px_-14px_rgba(20,21,23,0.18)]"
+        transition={{ duration: 0.5, ease: EDITORIAL_EASE }}
+        className="relative mx-auto -mt-1 w-[224px] overflow-hidden rounded-t-sm bg-white px-3.5 pb-3 pt-2.5 text-[#0F172A] shadow-[0_14px_32px_-12px_rgba(15,23,42,0.55)]"
+        style={{
+          clipPath:
+            "polygon(0 0, 100% 0, 100% 93%, 95% 100%, 90% 93%, 85% 100%, 80% 93%, 75% 100%, 70% 93%, 65% 100%, 60% 93%, 55% 100%, 50% 93%, 45% 100%, 40% 93%, 35% 100%, 30% 93%, 25% 100%, 20% 93%, 15% 100%, 10% 93%, 5% 100%, 0 93%)",
+        }}
       >
-        <div className="flex items-center justify-between text-[11px] font-medium text-[#57534E]">
-          <span className="inline-flex items-center gap-1.5 text-[#141517]">
-            <ReceiptIcon className="h-3.5 w-3.5 text-[#1B4D3E]" />
-            Cafe Bistro
-          </span>
-          <span className="rounded-full bg-[#F2F0EA] px-1.5 py-0.5 text-[10px] font-mono text-[#57534E]">
-            UPI
+        <div className="flex items-start justify-between">
+          <div>
+            <div className="flex items-center gap-1.5">
+              <span className="flex h-3.5 w-3.5 items-center justify-center rounded-[4px] bg-[#2563EB] text-[8px] font-bold text-white">
+                S
+              </span>
+              <span className="text-[10px] font-bold tracking-tight text-[#0F172A]">
+                super.money
+              </span>
+            </div>
+            <p className="mt-1.5 text-[9px] font-medium text-[#475569]">
+              Payment Successful
+            </p>
+            <p className="font-mono text-lg font-bold leading-tight tabular-nums text-[#0F172A]">
+              ₹480
+            </p>
+            <p className="text-[8.5px] text-[#64748B]">Dec 28 at 9:42 PM</p>
+          </div>
+
+          <span className="mt-2 flex h-7 w-7 items-center justify-center rounded-lg bg-[#16A34A] text-white shadow-xs">
+            <svg
+              viewBox="0 0 16 16"
+              className="h-4 w-4"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2.4"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <path d="m3.5 8.5 3 3 6-6.5" />
+            </svg>
           </span>
         </div>
 
-        <p className="mt-2 font-mono text-xl font-semibold tabular-nums text-[#141517]">
-          ₹480
-        </p>
-        <p className="mt-0.5 text-[10px] text-[#78716C]">
-          Paid via UPI · Today, 9:42 PM
-        </p>
-
-        <div className="mt-2.5 space-y-1.5 border-t border-dashed border-[#E6E3DC] pt-2">
-          <div className="h-1.5 w-3/4 rounded-full bg-[#EAE7DF]" />
-          <div className="h-1.5 w-1/2 rounded-full bg-[#EAE7DF]" />
+        <div className="mt-2 border-t border-dashed border-[#CBD5E1] pt-1.5 text-[9px]">
+          <p className="truncate font-semibold text-[#0F172A]">
+            To: Biryani By Kilo
+          </p>
+          <p className="truncate font-mono text-[8px] text-[#64748B]">
+            biryanibykilo@icici
+          </p>
         </div>
 
-        {/* Emerald horizontal laser sweep */}
+        <div className="mt-1.5 flex items-center justify-between border-t border-dashed border-[#CBD5E1] pt-1 text-[7.5px] font-mono text-[#64748B]">
+          <span>UPI Ref: 671698534861</span>
+          <span>YES BANK</span>
+        </div>
+
+        {/* Animated emerald OCR laser sweep */}
         <AnimatePresence>
           {phase === "scan" && !prefersReduced && (
             <motion.div
               key="laser"
-              initial={{ top: "14%", opacity: 0.9 }}
+              initial={{ top: "10%", opacity: 0.95 }}
               animate={{ top: "86%", opacity: [0.95, 1, 0.9] }}
               exit={{ opacity: 0 }}
               transition={{ duration: 1.35, ease: "easeInOut" }}
-              className="pointer-events-none absolute inset-x-0 h-0.5 bg-[#1B4D3E] shadow-[0_0_12px_#34D399,0_0_4px_#34D399]"
+              className="pointer-events-none absolute inset-x-0 h-0.5 bg-[#10B981] shadow-[0_0_14px_#34D399,0_0_6px_#34D399]"
             />
           )}
         </AnimatePresence>
@@ -98,11 +130,13 @@ export function ReceiptScanDemo() {
             transition={{ duration: 0.35, ease: EDITORIAL_EASE }}
             className="absolute inset-x-3 bottom-4 flex flex-col items-center gap-1.5"
           >
-            <span className="inline-flex items-center gap-1.5 rounded-full border border-[#E6E3DC] bg-[#FCFBF9] px-3 py-1 text-[11px] font-semibold text-[#141517] shadow-[0_8px_20px_-10px_rgba(20,21,23,0.2)]">
-              <span className="h-1.5 w-1.5 rounded-full bg-[#1B4D3E]" />
-              <span className="tabular-nums">{t.vault.receiptExtracted}</span>
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-white/25 bg-white px-3 py-1 text-[11px] font-semibold text-[#0F1412] shadow-lg">
+              <span className="h-1.5 w-1.5 rounded-full bg-[#165B46]" />
+              <span className="tabular-nums">
+                Biryani By Kilo · {t.vault.receiptExtracted}
+              </span>
             </span>
-            <span className="inline-flex items-center gap-1 rounded-full bg-[#1B4D3E] px-3 py-1 text-[10px] font-medium text-[#FCFBF9] shadow-[0_8px_18px_-8px_rgba(27,77,62,0.45)]">
+            <span className="inline-flex items-center gap-1 rounded-full bg-[#0F1412] px-3 py-1 text-[10px] font-medium text-[#A7F3D0] shadow-lg">
               <CheckCircleIcon className="h-3 w-3 text-[#34D399]" />
               <span>{t.vault.receiptAdded}</span>
             </span>
@@ -110,17 +144,15 @@ export function ReceiptScanDemo() {
         )}
       </AnimatePresence>
 
-      {/* Subtle ticking bottom bar */}
-      <div className="absolute inset-x-0 bottom-0 h-1 bg-[#E6DDD0]">
+      <div className="absolute inset-x-0 bottom-0 h-1 bg-[#1E3A8A]">
         <motion.div
           animate={{
             scaleX: phase === "drop" ? 0.25 : phase === "scan" ? 0.68 : 1,
           }}
           transition={{ duration: 0.65, ease: EDITORIAL_EASE }}
-          className="h-full origin-left bg-[#1B4D3E]"
+          className="h-full origin-left bg-[#34D399]"
         />
       </div>
     </div>
   );
 }
-

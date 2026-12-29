@@ -111,6 +111,7 @@ export interface Translations {
     step2: string;
     step3: string;
     step4: string;
+    step5: string;
     downloadBtn: string;
     activeLabel: string;
     footerTagline: string;
@@ -210,15 +211,16 @@ export const TRANSLATIONS: Record<UiLang, Translations> = {
     },
     extension: {
       chip: "Extension",
-      badge: "In progress",
+      badge: "Ready · MV3",
       title: "Use KhudSe on any checkout page.",
       subtitle:
-        "Four quick clicks to load it in Chrome, no store wait needed once it ships.",
+        "Download the zip, unzip once, and load it in Chrome in under 30 seconds. Works on Amazon, Flipkart, Meesho, Swiggy & more.",
       replay: "Replay install steps",
-      step1: "Download .zip",
+      step1: "Download & unzip",
       step2: "Extensions",
       step3: "Developer mode",
       step4: "Load unpacked",
+      step5: "Pin & ready",
       downloadBtn: "Download Extension (.zip)",
       activeLabel: "Active",
       footerTagline: "Pause before you buy",
@@ -316,14 +318,16 @@ export const TRANSLATIONS: Record<UiLang, Translations> = {
     },
     extension: {
       chip: "एक्सटेंशन",
-      badge: "जल्द आ रहा",
+      badge: "तैयार · MV3",
       title: "किसी भी चेकआउट पेज पर KhudSe चलाएँ।",
-      subtitle: "Chrome में लोड करने के सिर्फ़ चार आसान क्लिक, स्टोर का इंतज़ार नहीं।",
+      subtitle:
+        "ज़िप डाउनलोड करें, एक बार अनज़िप करें और 30 सेकंड में Chrome में लोड करें। Amazon, Flipkart, Meesho, Swiggy वग़ैरह पर चलता है।",
       replay: "इंस्टॉल स्टेप्स फिर देखें",
-      step1: ".zip डाउनलोड",
+      step1: "डाउनलोड और अनज़िप",
       step2: "Extensions",
       step3: "Developer mode",
       step4: "Load unpacked",
+      step5: "पिन और तैयार",
       downloadBtn: "एक्सटेंशन डाउनलोड (.zip)",
       activeLabel: "सक्रिय",
       footerTagline: "खरीदने से पहले रुकें",
@@ -421,14 +425,16 @@ export const TRANSLATIONS: Record<UiLang, Translations> = {
     },
     extension: {
       chip: "ಎಕ್ಸ್‌ಟೆನ್ಶನ್",
-      badge: "ನಿರ್ಮಾಣದಲ್ಲಿದೆ",
+      badge: "ಸಿದ್ಧ · MV3",
       title: "ಯಾವುದೇ ಚೆಕೌಟ್ ಪೇಜ್‌ನಲ್ಲಿ KhudSe ಬಳಸಿ.",
-      subtitle: "Chrome ನಲ್ಲಿ ಹಾಕಿಕೊಳ್ಳಲು ನಾಲ್ಕು ಸರಳ ಕ್ಲಿಕ್‌ಗಳು ಸಾಕು.",
+      subtitle:
+        "zip ಡೌನ್‌ಲೋಡ್ ಮಾಡಿ, ಒಮ್ಮೆ unzip ಮಾಡಿ, 30 ಸೆಕೆಂಡ್‌ನಲ್ಲಿ Chrome ಗೆ ಲೋಡ್ ಮಾಡಿ. Amazon, Flipkart, Meesho, Swiggy ನಲ್ಲಿ ಕೆಲಸ ಮಾಡುತ್ತದೆ.",
       replay: "ಸ್ಟೆಪ್ಸ್ ಮತ್ತೆ ನೋಡಿ",
-      step1: ".zip ಡೌನ್‌ಲೋಡ್",
+      step1: "ಡೌನ್‌ಲೋಡ್ & unzip",
       step2: "Extensions",
       step3: "Developer mode",
       step4: "Load unpacked",
+      step5: "ಪಿನ್ & ಸಿದ್ಧ",
       downloadBtn: "ಎಕ್ಸ್‌ಟೆನ್ಶನ್ ಡೌನ್‌ಲೋಡ್ (.zip)",
       activeLabel: "ಸಕ್ರಿಯ",
       footerTagline: "ಖರೀದಿಸುವ ಮುನ್ನ ಕ್ಷಣ ನಿಲ್ಲಿ",
@@ -526,14 +532,16 @@ export const TRANSLATIONS: Record<UiLang, Translations> = {
     },
     extension: {
       chip: "எக்ஸ்டென்ஷன்",
-      badge: "உருவாக்கத்தில்",
+      badge: "தயார் · MV3",
       title: "எந்த செக்கவுட் பக்கத்திலும் KhudSe பயன்படுத்துங்கள்.",
-      subtitle: "Chrome-இல் சேர்க்க நான்கு எளிய கிளிக்குகள் போதும்.",
+      subtitle:
+        "zip பதிவிறக்கி, ஒருமுறை unzip செய்து, 30 வினாடிகளில் Chrome-இல் ஏற்றவும். Amazon, Flipkart, Meesho, Swiggy-இல் வேலை செய்யும்.",
       replay: "வழியை மீண்டும் பார்க்க",
-      step1: ".zip பதிவிறக்கம்",
+      step1: "பதிவிறக்கி unzip",
       step2: "Extensions",
       step3: "Developer mode",
       step4: "Load unpacked",
+      step5: "பின் & தயார்",
       downloadBtn: "எக்ஸ்டென்ஷன் பதிவிறக்கம் (.zip)",
       activeLabel: "செயல்பாட்டில்",
       footerTagline: "வாங்கும் முன் ஒரு கணம் நிறுத்துங்கள்",
@@ -631,14 +639,16 @@ export const TRANSLATIONS: Record<UiLang, Translations> = {
     },
     extension: {
       chip: "ఎక్స్‌టెన్షన్",
-      badge: "నిర్మాణంలో ఉంది",
+      badge: "సిద్ధం · MV3",
       title: "ఏ చెకౌట్ పేజీలోనైనా KhudSe వాడండి.",
-      subtitle: "Chrome లో లోడ్ చేయడానికి నాలుగు సులభమైన క్లిక్స్ చాలు.",
+      subtitle:
+        "zip డౌన్‌లోడ్ చేసి, ఒకసారి unzip చేసి, 30 సెకన్లలో Chrome లో లోడ్ చేయండి. Amazon, Flipkart, Meesho, Swiggy లో పనిచేస్తుంది.",
       replay: "స్టెప్స్ మళ్లీ చూడండి",
-      step1: ".zip డౌన్‌లోడ్",
+      step1: "డౌన్‌లోడ్ & unzip",
       step2: "Extensions",
       step3: "Developer mode",
       step4: "Load unpacked",
+      step5: "పిన్ & సిద్ధం",
       downloadBtn: "ఎక్స్‌టెన్షన్ డౌన్‌లోడ్ (.zip)",
       activeLabel: "యాక్టివ్",
       footerTagline: "కొనే ముందు ఒక్క క్షణం ఆగండి",

@@ -32,6 +32,54 @@ export interface SpeakResponse {
   mimeType: string;
 }
 
+export interface BulbulVoiceItem {
+  id: string;
+  name: string;
+  gender: "female" | "male";
+  languageCode: string;
+  languageLabel: string;
+  style: string;
+  tagline: string;
+}
+
+export interface VoiceScriptResponse {
+  script: string;
+  languageCode: string;
+  source: "llm" | "fallback";
+}
+
+export interface LatencyPercentiles {
+  p50: number | null;
+  p95: number | null;
+}
+
+export interface MetricsSummaryResponse {
+  sampleSize: number;
+  latencyMs: {
+    totalTtfa: LatencyPercentiles;
+    sttFinal: LatencyPercentiles;
+    prism: LatencyPercentiles;
+    llmTtft: LatencyPercentiles;
+    ttsTtfb: LatencyPercentiles;
+    bargeInCut: LatencyPercentiles;
+  };
+  reliability: {
+    turnCompletionRatePct: number | null;
+    memoryRecallRatePct: number | null;
+    languagesObserved: string[];
+  };
+  product: {
+    totalCalls: number;
+    totalSavedInr: number;
+    vaultedCalls: number;
+    unlockedCalls: number;
+    pauseRatePct: number | null;
+    avgTurnsPerCall: number | null;
+    receiptsScanned: number;
+  };
+  generatedAt: string;
+}
+
 export interface GoalItem {
   id: string;
   userId: string;
@@ -211,7 +259,11 @@ export function loginAsGuest(): Promise<AuthResponse> {
 }
 
 export function fetchMe(token: string): Promise<{ user: UserProfile }> {
-  return requestJson<{ user: UserProfile }>("/api/auth/me", { method: "GET" }, token);
+  return requestJson<{ user: UserProfile }>(
+    "/api/auth/me",
+    { method: "GET" },
+    token
+  );
 }
 
 export function updatePreferences(
@@ -230,6 +282,48 @@ export function updatePreferences(
     },
     token
   );
+}
+
+export function fetchVoiceCatalog(): Promise<{ voices: BulbulVoiceItem[] }> {
+  return requestJson<{ voices: BulbulVoiceItem[] }>("/api/voice/catalog", {
+    method: "GET",
+  });
+}
+
+export function previewBulbulVoice(
+  token: string,
+  payload: { speaker: string; languageCode?: string; text?: string }
+): Promise<SpeakResponse> {
+  return requestJson<SpeakResponse>(
+    "/api/voice/preview-bulbul",
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+    },
+    token
+  );
+}
+
+export function fetchVoiceScript(
+  token: string,
+  lang: string,
+  exclude?: string
+): Promise<VoiceScriptResponse> {
+  const qs = new URLSearchParams({ lang });
+  if (exclude && exclude.trim().length > 0) {
+    qs.set("exclude", exclude.trim().slice(0, 380));
+  }
+  return requestJson<VoiceScriptResponse>(
+    `/api/voice/script?${qs.toString()}`,
+    { method: "GET" },
+    token
+  );
+}
+
+export function fetchMetricsSummary(): Promise<MetricsSummaryResponse> {
+  return requestJson<MetricsSummaryResponse>("/api/metrics/summary", {
+    method: "GET",
+  });
 }
 
 export async function cloneVoice(
@@ -298,7 +392,12 @@ export function createGoal(
 export function updateGoal(
   token: string,
   id: string,
-  payload: { name?: string; targetAmount?: number; savedAmount?: number; isActive?: boolean }
+  payload: {
+    name?: string;
+    targetAmount?: number;
+    savedAmount?: number;
+    isActive?: boolean;
+  }
 ): Promise<{ goal: GoalItem }> {
   return requestJson<{ goal: GoalItem }>(
     `/api/goals/${encodeURIComponent(id)}`,
