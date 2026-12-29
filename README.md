@@ -1,160 +1,145 @@
 # KhudSe
 
-**Try it live:** [khud-se.vercel.app](https://khud-se.vercel.app) · **API status:** [khud-se.onrender.com/api/health](https://khud-se.onrender.com/api/health)
+KhudSe pauses impulse checkouts on Indian shopping and food apps and starts a live voice call with your own inner voice. You can talk it out in your own cloned voice or pick from 16 Indian AI voices across 12 languages.
 
-Before you hit "Buy Now" on something you might regret tomorrow, **your own inner voice calls you** in your cloned voice and gives you a moment to think.
+[Live Web App](https://khud-se.vercel.app) · [Backend Health Check](https://khud-se.onrender.com/api/health) · [Download Chrome Extension (.zip)](https://khud-se.vercel.app/khudse-extension.zip) · **Demo Video:** [Link to be added after recording]
 
-Built for the **Sarvam AI Year-End Hackathon**.
-
----
-
-## Why I built this
-
-Most spending apps only lecture you *after* the money is gone. And strict blockers just get uninstalled the next time you crave late-night biryani.
-
-When an impulse hits, your real savings goal feels far away and the buy feels urgent right now. Instead of locking your screen, **KhudSe** starts a short, honest live voice call with yourself:
-
-- If you actually need it and think it through, it unlocks so you can buy guilt-free.
-- If you realize it's just an urge, you tap **Save ₹X** (or hang up and cool off), and it tucks the item into your **24-hour Cool-Off Vault** while adding that amount toward your goal.
+*(Note: The backend runs on Render's free tier, so the very first request after a quiet period can take 20 to 40 seconds to wake up.)*
 
 ---
 
-## Try it in 1 minute
+## Why I Built This
 
-Headphones help a lot (interrupting mid-sentence feels way smoother).
-
-1. Open **[khud-se.vercel.app](https://khud-se.vercel.app)**.
-2. Click **Try Live Demo**. You get a private 2-hour guest account with a starter goal (`Laptop Upgrade`, ₹50,000 target). No signup required.
-3. In the **Live Demo** checkout frame, pick an item (Biryani, Sneakers, Earbuds) or enter a custom item, then click **Place Order**.
-4. Talk out loud:
-   - Interrupt anytime. It stops speaking right away and listens.
-   - Speak naturally across **12 Indian languages** (or mix English with Hindi, Kannada, Tamil, Telugu, and more). It detects the switch mid-call.
-   - Watch the **live energy line** pulse with both voices and the **4 liquid blobs** (**Goal**, **Pause**, **Reason**, **Open**) fill up as you talk. Progress only moves forward, never jumps wildly above 85%, and takes more than 2 turns to unlock.
-   - Hit **Save ₹X** whenever you decide to skip it.
-5. Explore the rest of the page:
-   - **UI Language Switcher:** Flip the floating top pill navbar between English, हिन्दी, ಕನ್ನಡ, தமிழ், and తెలుగు instantly.
-   - **Voice Studio:** Record 12 seconds to clone your own voice in memory.
-   - **Inner Voice Tone:** Slide from Soft to Tough. It changes how blunt the voice feels, while keeping the unlock bar fair at 65%.
-   - **Speak a New Goal:** Say *"Save 50,000 for a Japan trip"* instead of typing.
-   - **UPI & Receipt Scanner:** Drop a bill PDF, PNG, or JPEG so your inner voice knows what you really spent over the last 7 days.
-
-*(Heads up: Render's free tier sleeps after ~15 minutes of inactivity, so the very first click can take 30 to 50 seconds to wake up.)*
+Late-night food cravings and flash sales happen in two taps before your brain catches up. Budget trackers only tell you after the money is gone, and text popups are too easy to close. Hearing your own voice ask "Do you actually need this today?" creates a real 10-second pause right before you pay.
 
 ---
 
-## What's working right now
+## How It Works
 
-- [x] **Landing page redesign:** Floating dark pill navbar that shrinks on scroll, 5-language UI switcher, warm tinted feature stages, and Framer Motion scroll choreography.
-- [x] **Hero interactive simulation:** Real studio-lit WebP product assets (pre-decoded and immutably cached, ~73 KB total), ref-tracked cursor clicks, and a single cursor-tracking glass orb that smoothly glides from the top-right edge into the call overlay.
-- [x] **Clean live call overlay:** While talking, the orb locks its gaze straight at you instead of chasing your mouse. No developer-style score card: just a cardless voice-reactive energy line, 4 rising-liquid blobs, wide laptop captions, and a roomy conversation drawer.
-- [x] **Full-duplex voice debate:** Gapless 24 kHz audio playback, audio-synced word-by-word captions, instant barge-in, and automatic mid-call language/code-mix switching.
-- [x] **Fair, monotonic pacing:** Sarvam Prism scores awareness live; scores never dip backwards, never spike straight past 85%, and require at least 3 turns before unlocking.
-- [x] **Zero-latency background memory:** Semantic recall runs in the background so replies stay fast. Matched past calls arrive smoothly for the next turn, with humanized outcomes (*unlocked, may have bought it* vs *vaulted, skipped & saved*) and optional, unforced callouts.
-- [x] **Voice cloning, goals & receipts:** In-memory 12-second voice cloning, Sarvam Dictate voice goals, and Document AI UPI/bill scanning wired into calls.
-- [x] **Auth & rate limits:** 7-day JWT tokens for signed-in users (`POST /register` and `POST /login`), private 2-hour guest sessions, and sliding-window protections.
-- [ ] **MV3 Chrome Extension (`extension/`):** **In progress.** The first working build is in `extension/` (universal checkout detector, Shadow DOM pause sheet, inline floating iframe call overlay, token sync, and site ignore toggle). It is actively being tested and polished across real shopping/food sites before shipping a downloadable `.zip`.
-- [ ] **Optional end-of-call reactions:** Short `bulbul:v4-pro` voice stingers on vault/unlock verdicts.
+1. You click **Buy Now** or **Place Order** on Amazon, Flipkart, Meesho, Swiggy, or the built-in web Playground.
+2. KhudSe pauses the checkout and opens a live two-way voice call right over the page.
+3. You speak naturally in any of 12 Indian languages, and you can interrupt anytime.
+4. Behind the scenes, KhudSe checks your real need across 4 pillars (**Need**, **Reason**, **Clarity**, **Fit**), recalls similar past excuses, and factors in your scanned 7-day UPI bills.
+5. Genuine needs (like medicines or planned buys) unlock guilt-free. Impulses go into your **24h Cool-Off Vault** and credit toward your active savings goal.
 
 ---
 
-## How it uses Sarvam AI
+## Key Features
 
-| Feature | Sarvam model / API | What it does here |
-|---|---|---|
-| **Voice Cloning** | Instant Voice Cloning (Beta) | Clones your voice in memory (never written to disk) and speaks across 12 Indian languages. |
-| **Live Listening** | `saaras:v4` (realtime WS) | Streams 16 kHz mic audio with auto language detection, code-mix handling, and tuned VAD (`850ms` pause). |
-| **Voice Brain** | `sarvam-105b-conversations` (optional Token Factory `/v2`) | Keeps replies crisp, creative, and natural with `[CALM]`, `[SKEPTICAL]`, or `[URGENT]` mood tags. |
-| **Fallback Voice** | `bulbul:v4-flash` (WS) | Fast streaming voice whenever you haven't cloned your own yet. |
-| **Awareness Scoring** | `sarvam-prism` (`/v2/systemone`) | Evaluates 5 yes/no checks (including whether you decided to skip) plus excuse type in one fast call. |
-| **Call Memory** | `embeddinggemma-2` (`/v2/embeddings`) | Stores vectors in MongoDB and recalls top similar past calls in the background without delaying replies. |
-| **Voice Goal Setup** | `dictate-v1` (`/v2/dictate`) | Turns casual spoken goals into a clean name and ₹ target. |
-| **Receipt Scanning** | Document AI (`sarvam-vision-v1`) | Reads UPI screenshots and bills (PNG, JPEG, PDF) so your real 7-day spend feeds into live calls. |
-| **UI Translation CLI** | `mayura:v1` (`server/scripts/translate-ui.ts`) | Optional helper script to regenerate natural colloquial translations for future UI updates. |
+- **12-Second Voice Cloning:** Read a fresh prompt aloud for 12 seconds to hear your own voice on calls. Audio stays in memory and is never written to disk.
+- **16 Bulbul v4 Flash Voices:** Pick and preview expressive male and female Indian voices if you prefer not to clone.
+- **12 Indian Languages Mid-Call:** Switch smoothly between English, Hindi, Kannada, Tamil, Telugu, Marathi, Bengali, Gujarati, Malayalam, Punjabi, Odia, and Assamese (including natural code-mixing like Hinglish and Kanglish).
+- **Instant Barge-In:** Interrupt mid-sentence without push-to-talk; audio fades out and listens immediately.
+- **4-Pillar Awareness Scoring:** Fair scoring across Need, Reason, Clarity, and Fit (with Focus High mic mode for noisy rooms).
+- **Semantic Memory & 7-Day UPI Scanner:** Remembers repeat excuses from earlier calls and extracts merchant names and ₹ totals from UPI screenshots or bill PDFs.
+- **Voice Goal Dictation & 24h Cool-Off Vault:** Speak a savings goal aloud and watch every paused purchase add up.
+- **Chrome Extension (MV3):** Works on live Indian checkouts with custom ₹ thresholds, per-site ignore, and 1-hour snooze.
 
 ---
 
-## How a live call flows
+## Sarvam AI Products Used
 
-```mermaid
-flowchart LR
-    Mic["Your Mic (16 kHz)"] --> Proxy["Node WS Server"]
-    Proxy --> STT["Saaras v4"]
-    STT --> LLM["Sarvam Chat"]
-    STT --> Prism["Prism (Paced Score)"]
-    STT --> Mem["EmbeddingGemma 2 (Background)"]
-    LLM --> TTS["Cloned Voice or Bulbul v4 Flash"]
-    TTS --> Speaker["Live Audio + Centered Orb"]
-    Prism --> UI["Energy Line + 4 Liquid Blobs"]
-    Mem --> LLM
-```
-
----
-
-## Chrome Extension (`extension/`) - In Progress
-
-The extension lives in `extension/` and works on **any shopping or food-ordering site by default** (`<all_urls>`, no site lock-in and zero manual typing):
-
-- Detects checkout intent buttons (`Buy Now`, `Place Order`, `Proceed to Pay`, etc.) and ranks nearby `₹` / `Rs.` / `INR` labels so it grabs the payable total instead of crossed-out MRPs.
-- Mounts an isolated Shadow DOM pause sheet over the page, then opens a floating inline call frame (`?embed=1`) right over checkout (with a safe fallback call window if a strict site blocks external iframes).
-- Syncs your KhudSe login token locally via `chrome.storage.local` (never passed in URLs).
-- Includes a minimal toolbar popup with global pause, per-site ignore toggle, and a **Production / Local Dev** switch.
-
-Want to test it locally right now? Open `chrome://extensions`, turn **Developer mode** ON, click **Load unpacked**, and pick `extension/`. It is still being tested across sites before a public release.
+| Sarvam Product / API | Role in KhudSe |
+| --- | --- |
+| **Saaras v4** | Realtime streaming speech-to-text, VAD, and mid-call language detection across 12 languages |
+| **Bulbul v4 Flash** | Low-latency streaming voice synthesis with 16 selectable Indian speakers |
+| **Sarvam Voice Cloning** | 12-second zero-shot cloning so your inner voice sounds like you |
+| **Sarvam 105B** | Conversational inner-voice responses and dynamic voice-cloning scripts |
+| **Sarvam Prism** | Real-time 4-pillar need vs impulse evaluation on every turn |
+| **Token Factory** | Model inference and serving backend |
+| **Sarvam Dictate** | Multilingual voice dictation to create savings goals hands-free |
+| **Sarvam Document AI** | OCR extraction of merchant name, category, and ₹ amount from UPI screenshots and bills |
+| **EmbeddingGemma 2 (via Sarvam API)** | Vector embeddings for recalling similar past calls and excuses |
 
 ---
 
-## Run it locally
+## Live Performance Telemetry
 
-You'll need Node 20+, a MongoDB Atlas URI, and a [Sarvam AI API key](https://dashboard.sarvam.ai/).
+Latest snapshot from `cd server && npm run metrics:report` (2026-12-29, **106** recent assistant turns). Live production numbers are always served from `GET /api/metrics/summary` and shown in the Benchmarks section on the web app.
 
-**1. Backend**
+| Stage | p50 (median) | p95 |
+| --- | ---: | ---: |
+| Total TTFA (`vad.speech_end` -> first `ai_audio`) | 1447 ms | 2178 ms |
+| STT Finalization (`vad.speech_end` -> `transcript.final`) | 175 ms | 386 ms |
+| Prism Scoring (`sarvam-prism`) | 374 ms | 553 ms |
+| LLM TTFT (fetch -> first visible delta) | 206 ms | 418 ms |
+| TTS TTFB (WS text sent -> first `ai_audio`) | 486 ms | 873 ms |
+| Barge-In Cut (server `vad.speech_start` -> `interrupt`) | 1 ms | 4 ms |
 
-Copy `server/.env.example` to `server/.env` and fill in your values:
-```env
-PORT=4000
-MONGODB_URI=your_mongodb_atlas_uri
-JWT_SECRET=any_long_random_string
-SARVAM_API_KEY=your_sarvam_api_key
-CLIENT_ORIGIN=http://localhost:5173
-```
+**Reliability & Product Impact:**
+- Clean Turn Completion Rate: **100%**
+- Languages Observed: `en-IN`, `hi-IN`, `kn-IN`, `ta-IN`
+- Total Calls: **174** (**41** vaulted, **20** unlocked, **67.2%** pause rate)
+- Total Value Paused in Cool-Off Vault: **₹1,87,554**
+- Avg Turns per Call: **10.5** · Receipts Scanned: **2**
 
-Optional overrides:
-```env
-DEBATE_CHAT_MODEL=sarvam-105b-conversations
-MEMORY_SUMMARY_MODEL=
-RATE_LIMIT_EXEMPT_USER_IDS=
-```
+---
 
-Start the server:
+## Run Locally
+
+### Prerequisites
+- Node.js 20+
+- A MongoDB Atlas URI
+- A Sarvam AI API key from [dashboard.sarvam.ai](https://dashboard.sarvam.ai/)
+
+### 1. Backend (`server/`)
+
 ```bash
 cd server
+cp .env.example .env
+# Fill in MONGODB_URI, JWT_SECRET, and SARVAM_API_KEY in server/.env
 npm install
 npm run dev
 ```
 
-**2. Frontend**
+On Windows PowerShell, use `Copy-Item .env.example .env` instead of `cp`.
+
+### 2. Frontend (`web/`)
 
 ```bash
 cd web
+cp .env.example .env
 npm install
 npm run dev
 ```
 
-Open `http://localhost:5173`. (When pointing at a deployed backend, set `VITE_API_URL` in `web/.env` without a trailing slash.)
+Open `http://localhost:5173`. By default `VITE_API_URL` points to `http://localhost:4000`.
+
+### 3. Chrome Extension (`extension/`)
+
+```bash
+cd web
+npm run build:ext
+```
+
+Then open `chrome://extensions`, turn on **Developer mode**, click **Load unpacked**, and select the `extension/` folder. To package a downloadable zip, run `node scripts/pack-extension.mjs` from the repo root.
+
+### 4. Tests & Checks
+
+```bash
+# Server unit tests
+cd server && npm test
+
+# Extension extractor & manifest tests
+node --test extension/tests/extractor.test.mjs
+```
 
 ---
 
-## Safety & privacy basics
+## Privacy & Security Basics
 
-- Audio clips, receipt screenshots, and PDFs are **never** written to disk (`express.raw` and WebSockets only, no `multer`).
-- Guest accounts expire in 2 hours and stay isolated per browser so demo quota stays fair.
-- Signed-in accounts get 7-day JWTs. Rate limits are generous for testing (you can exempt your own user ID via `RATE_LIMIT_EXEMPT_USER_IDS`).
+- Audio clips, receipt images, and PDFs are handled in memory (`express.raw` and WebSockets, never `multer`) and are never written to disk.
+- Real `.env` files are git-ignored; only placeholder `.env.example` templates are committed.
+- Guest demo sessions expire after 2 hours and stay isolated per browser.
 
 ---
 
-## Stack & folders
+## Project Structure
 
-- **`server/`:** Express 5, TypeScript, MongoDB (Mongoose), `ws`, Zod, `sarvamai`
-- **`web/`:** React 19, Vite, Tailwind CSS v4, Framer Motion, Web Audio API (`AudioWorklet`, `AnalyserNode`), HTML5 Canvas
-- **`extension/`:** MV3 Chrome Extension (Shadow DOM pause sheet, inline call iframe, universal DOM extractor) - *in progress*
-- **Hosting:** Render (API) + Vercel (web)
+```text
+server/     Express 5 + TypeScript API, WebSockets, Sarvam AI integrations, MongoDB models, unit tests
+web/        React 19 + Vite + Tailwind CSS landing page, live call UI, Voice Studio, and Benchmarks
+extension/  MV3 Chrome Extension (checkout detector, Shadow DOM pause sheet, inline call UI, tests)
+scripts/    Helper scripts (cross-platform extension zip packer, sample UPI receipt generator)
+.github/    CI workflow (server build/tests, web + extension builds, extension syntax/extractor checks)
+```
