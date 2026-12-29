@@ -276,7 +276,12 @@ export class PcmPlayer {
       return;
     }
 
-    let binary = atob(base64);
+    let binary: string;
+    try {
+      binary = atob(base64);
+    } catch {
+      return;
+    }
     if (
       this.carryByte === null &&
       binary.length >= 44 &&

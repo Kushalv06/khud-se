@@ -7,7 +7,10 @@
   const VAULT_DURATION_MS = 24 * 60 * 60 * 1000;
   const UNLOCKED_STORAGE_KEY = "unlockedProducts";
   const UNLOCK_DURATION_MS = 10 * 60 * 1000;
-  const HOST_UNLOCK_BYPASS_MS = 90 * 1000;
+  const HOST_UNLOCK_BYPASS_MS = 10 * 60 * 1000;
+  const IN_PAGE_BYPASS_MS = 45 * 1000;
+  const CHECKOUT_FLOW_PATH_RE =
+    /(?:^|\/)(?:(?:my|shopping)-)?(?:cart|viewcart|bag|basket)(?:\.html?)?(?:\/|$)|(?:^|\/)(?:checkouts?(?:-[a-z0-9]+)?|onepagecheckout|place-order|order-(?:summary|review|checkout|confirm|details)|orders?|payments?(?:-[a-z0-9]+)?|pay(?:-now)?|spc|buy-?now|gp\/buy)(?:\.html?)?(?:\/|$)/i;
 
   const DEFAULT_SETTINGS = {
     enabled: true,
@@ -115,30 +118,113 @@
     }
   }
 
+  function isProductPageKey(key, path) {
+    if (key.startsWith("amazon:") || key.startsWith("flipkart:")) {
+      return true;
+    }
+    if (/\/[0-9]{5,}\/buy\/?$/i.test(path)) {
+      return true;
+    }
+    if (CHECKOUT_FLOW_PATH_RE.test(path)) {
+      return false;
+    }
+    return (
+      /\/(?:products?|item|pd|p|t)\//i.test(path) ||
+      /\.html?$/i.test(path)
+    );
+  }
+
+  function clearHostUnlock(host) {
+    const hostKey = `host:${host}`;
+    const hostProdKey = `hostProduct:${host}`;
+    delete unlockedMap[hostKey];
+    delete unlockedMap[hostProdKey];
+    if (!isContextAlive()) return;
+    try {
+      chrome.storage.local.get({ [UNLOCKED_STORAGE_KEY]: {} }, (res) => {
+        if (chrome.runtime.lastError) return;
+        const { cleaned } = pruneExpiryMap(res?.[UNLOCKED_STORAGE_KEY]);
+        if (hostKey in cleaned || hostProdKey in cleaned) {
+          delete cleaned[hostKey];
+          delete cleaned[hostProdKey];
+          unlockedMap = cleaned;
+          chrome.storage.local.set({ [UNLOCKED_STORAGE_KEY]: cleaned });
+        }
+      });
+    } catch {
+      // Ignore invalidated context errors.
+    }
+  }
+
   function isProductUnlocked(ctx) {
     const now = Date.now();
+    const host = window.location.hostname.replace(/^www\./, "").toLowerCase();
+    const path = window.location.pathname || "/";
     const key = getProductLockKey(ctx);
     const keyExpiry = Number(unlockedMap[key] || 0);
     if (Number.isFinite(keyExpiry) && keyExpiry > now) {
       return true;
     }
-    const host = window.location.hostname.replace(/^www\./, "").toLowerCase();
     const hostExpiry = Number(unlockedMap[`host:${host}`] || 0);
-    return Number.isFinite(hostExpiry) && hostExpiry > now;
+    if (!Number.isFinite(hostExpiry) || hostExpiry <= now) {
+      return false;
+    }
+    if (isProductPageKey(key, path)) {
+      const hostProd = unlockedMap[`hostProduct:${host}`];
+      const unlockedProdKey =
+        hostProd && typeof hostProd === "object" ? String(hostProd.key || "") : "";
+      const unlockedProdExpiry =
+        hostProd && typeof hostProd === "object" ? Number(hostProd.vaultUntil || 0) : 0;
+      if (
+        unlockedProdKey === key &&
+        Number.isFinite(unlockedProdExpiry) &&
+        unlockedProdExpiry > now
+      ) {
+        return true;
+      }
+      // Different product page on the same host: clear host bypass so we intercept it.
+      clearHostUnlock(host);
+      return false;
+    }
+    return true;
   }
 
   function saveUnlockPass(ctx) {
     const now = Date.now();
     const host = window.location.hostname.replace(/^www\./, "").toLowerCase();
+    const path = window.location.pathname || "/";
     const key = getProductLockKey(ctx);
-    const { cleaned } = pruneExpiryMap(unlockedMap);
-    cleaned[key] = now + UNLOCK_DURATION_MS;
-    cleaned[`host:${host}`] = now + HOST_UNLOCK_BYPASS_MS;
-    unlockedMap = cleaned;
+    const isProd = isProductPageKey(key, path);
+    const hostKey = `host:${host}`;
+    const hostProdKey = `hostProduct:${host}`;
+    const keyUntil = now + UNLOCK_DURATION_MS;
+    const hostUntil = now + HOST_UNLOCK_BYPASS_MS;
+
+    const { cleaned: memCleaned } = pruneExpiryMap(unlockedMap);
+    memCleaned[key] = keyUntil;
+    memCleaned[hostKey] = hostUntil;
+    if (isProd) {
+      memCleaned[hostProdKey] = { key, vaultUntil: hostUntil };
+    } else {
+      delete memCleaned[hostProdKey];
+    }
+    unlockedMap = memCleaned;
 
     if (isContextAlive()) {
       try {
-        chrome.storage.local.set({ [UNLOCKED_STORAGE_KEY]: cleaned });
+        chrome.storage.local.get({ [UNLOCKED_STORAGE_KEY]: {} }, (res) => {
+          if (chrome.runtime.lastError) return;
+          const { cleaned } = pruneExpiryMap(res?.[UNLOCKED_STORAGE_KEY]);
+          cleaned[key] = keyUntil;
+          cleaned[hostKey] = hostUntil;
+          if (isProd) {
+            cleaned[hostProdKey] = { key, vaultUntil: hostUntil };
+          } else {
+            delete cleaned[hostProdKey];
+          }
+          unlockedMap = cleaned;
+          chrome.storage.local.set({ [UNLOCKED_STORAGE_KEY]: cleaned });
+        });
       } catch {
         // Ignore invalidated context errors.
       }
@@ -435,11 +521,44 @@
     }, 4000);
   }
 
+  const NON_CHECKOUT_SUBMIT_RE =
+    /\b(?:remove|delete|cancel|coupon|promo|apply|edit|back|close|minus|plus|quantity|qty)\b/i;
+  const CHECKOUT_SUBMIT_RE =
+    /\b(?:buy|checkout|check out|place\s+(?:your\s+)?order|proceed|pay|payment|complete|confirm|continue|submit|order now)\b/i;
+
+  function resolveFormSubmitTarget(formEl) {
+    const candidates = Array.from(
+      formEl.querySelectorAll(
+        "input[type='submit'], button[type='submit'], button:not([type])"
+      )
+    ).filter((el) => el && el.isConnected && !el.disabled);
+    const matching = candidates.filter((el) => {
+      const isInput = String(el.tagName || "").toUpperCase() === "INPUT";
+      const label = [
+        el.getAttribute?.("aria-label") || "",
+        isInput ? String(el.value || "") : "",
+        isInput ? "" : String(el.innerText || el.textContent || ""),
+      ]
+        .join(" ")
+        .replace(/\s+/g, " ")
+        .trim();
+      if (!label || NON_CHECKOUT_SUBMIT_RE.test(label)) return false;
+      return CHECKOUT_SUBMIT_RE.test(label);
+    });
+    if (matching.length > 0) {
+      return matching[0];
+    }
+    return null;
+  }
+
   function resolveClickableTarget(btn, rawEl) {
     if (btn && btn.isConnected) {
       const tag = String(btn.tagName || "").toUpperCase();
       if (tag === "BUTTON" || tag === "A" || tag === "INPUT") {
         return btn;
+      }
+      if (tag === "FORM") {
+        return resolveFormSubmitTarget(btn);
       }
       const innerControl = btn.querySelector(
         "input[type='submit'], input[type='button'], button, a[href]"
@@ -448,10 +567,35 @@
         return innerControl;
       }
     }
-    if (rawEl && rawEl.isConnected && btn && btn.contains(rawEl)) {
+    if (rawEl && rawEl.isConnected) {
+      if (String(rawEl.tagName || "").toUpperCase() === "FORM") {
+        return resolveFormSubmitTarget(rawEl);
+      }
+      if (btn && btn.contains(rawEl)) {
+        return rawEl;
+      }
+    }
+    if (btn && btn.isConnected && String(btn.tagName || "").toUpperCase() !== "FORM") {
+      return btn;
+    }
+    if (rawEl && rawEl.isConnected && String(rawEl.tagName || "").toUpperCase() !== "FORM") {
       return rawEl;
     }
-    return btn && btn.isConnected ? btn : rawEl && rawEl.isConnected ? rawEl : null;
+    return null;
+  }
+
+  function getUnlockActionLabel(el) {
+    if (!el || el.nodeType !== 1) return "Continue";
+    const raw =
+      el.getAttribute?.("aria-label") ||
+      el.getAttribute?.("text") ||
+      (typeof el.value === "string" ? el.value : "") ||
+      el.innerText ||
+      el.textContent ||
+      "";
+    const cleaned = String(raw).replace(/\s+/g, " ").trim();
+    if (!cleaned) return "Continue";
+    return cleaned.length <= 36 ? cleaned : `${cleaned.slice(0, 33).trim()}...`;
   }
 
   function proceedOriginalAction() {
@@ -461,13 +605,16 @@
     const startUrl = window.location.href;
     currentCallUnlocked = false;
     saveUnlockPass(unlockCtx);
-    bypassUntil = Date.now() + 15000;
+    bypassUntil = Date.now() + IN_PAGE_BYPASS_MS;
     removePauseSheet();
 
     const clickTarget = resolveClickableTarget(btn, rawEl);
+    const labelFallback =
+      btn && String(btn.tagName || "").toUpperCase() !== "FORM" ? btn : null;
+    const actionLabel = getUnlockActionLabel(clickTarget || labelFallback);
     window.setTimeout(() => {
       if (!clickTarget || !clickTarget.isConnected) {
-        showUnlockedToast("Unlocked! Click Buy Now to continue");
+        showUnlockedToast(`Unlocked. Click ${actionLabel} to continue.`);
         return;
       }
       try {
@@ -475,33 +622,30 @@
         const rect = clickTarget.getBoundingClientRect();
         const clientX = Math.round(rect.left + rect.width / 2);
         const clientY = Math.round(rect.top + rect.height / 2);
+        const mouseOpts = {
+          bubbles: true,
+          cancelable: true,
+          view: window,
+          clientX,
+          clientY,
+          button: 0,
+        };
         if (typeof PointerEvent === "function") {
           const pointerOpts = {
-            bubbles: true,
-            cancelable: true,
-            view: window,
-            clientX,
-            clientY,
-            button: 0,
+            ...mouseOpts,
             pointerId: 1,
             isPrimary: true,
             pointerType: "mouse",
           };
           clickTarget.dispatchEvent(new PointerEvent("pointerdown", pointerOpts));
+          clickTarget.dispatchEvent(new MouseEvent("mousedown", mouseOpts));
           clickTarget.dispatchEvent(new PointerEvent("pointerup", pointerOpts));
+          clickTarget.dispatchEvent(new MouseEvent("mouseup", mouseOpts));
         } else {
-          const mouseOpts = {
-            bubbles: true,
-            cancelable: true,
-            view: window,
-            clientX,
-            clientY,
-            button: 0,
-          };
           clickTarget.dispatchEvent(new MouseEvent("mousedown", mouseOpts));
           clickTarget.dispatchEvent(new MouseEvent("mouseup", mouseOpts));
         }
-        if (typeof clickTarget.click === "function") {
+        if (clickTarget.isConnected && typeof clickTarget.click === "function") {
           clickTarget.click();
         }
         window.setTimeout(() => {
@@ -511,12 +655,12 @@
             clickTarget.isConnected
           ) {
             showUnlockedToast(
-              "Unlocked — click Buy Now if the page didn't advance"
+              `Unlocked. Click ${actionLabel} if the page didn't advance.`
             );
           }
         }, 900);
       } catch {
-        showUnlockedToast("Unlocked! Click Buy Now to continue");
+        showUnlockedToast(`Unlocked. Click ${actionLabel} to continue.`);
       }
     }, 60);
   }
@@ -838,6 +982,12 @@
         return;
       }
 
+      if (data.type === "KHUDSE_VAULT_SAVED") {
+        currentCallUnlocked = false;
+        saveVaultLock(ctx);
+        return;
+      }
+
       if (data.type === "KHUDSE_VERDICT") {
         handleVerdictOutcome(data.outcome, ctx);
         return;
@@ -873,7 +1023,7 @@
         }
       }
       removePauseSheet();
-    }, 2500);
+    }, 4000);
   }
 
   function maybeInterceptEvent(event, candidateEl) {

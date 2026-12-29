@@ -4,6 +4,10 @@ import { z } from "zod";
 import { requireAuth } from "../middleware/auth";
 import { consumeQuota, isRateLimitExemptUser } from "../middleware/rateLimit";
 import { User } from "../models/User";
+import {
+  beginGuestVoiceEviction,
+  getProtectedGuestIds,
+} from "./auth";
 import { isSarvamConfigured, sarvam } from "../lib/sarvam";
 import { validateWavBuffer } from "../lib/wav";
 import {
@@ -17,6 +21,17 @@ export const voiceRouter = Router();
 
 const MAX_GUEST_CLONED_VOICES = 15;
 const HOUR_MS = 60 * 60 * 1000;
+
+let guestEvictionQueue: Promise<void> = Promise.resolve();
+
+function withGuestEvictionLock<T>(fn: () => Promise<T>): Promise<T> {
+  const run = guestEvictionQueue.then(fn, fn);
+  guestEvictionQueue = run.then(
+    () => undefined,
+    () => undefined
+  );
+  return run;
+}
 
 const SUPPORTED_LANGUAGES = [
   "as-IN",
@@ -443,14 +458,16 @@ voiceRouter.post(
     }
 
     const rawLanguage = req.headers["x-voice-language"];
-    const languageCandidate =
+    const languageTrimmed =
       typeof rawLanguage === "string" && rawLanguage.trim().length > 0
         ? rawLanguage.trim()
         : "en-IN";
+    const languageCandidate =
+      languageTrimmed === "or-IN" ? "od-IN" : languageTrimmed;
     const languageParsed = languageSchema.safeParse(languageCandidate);
     if (!languageParsed.success) {
       res.status(400).json({
-        error: `Unsupported language: ${languageCandidate}`,
+        error: `Unsupported language: ${languageTrimmed}`,
       });
       return;
     }
@@ -497,51 +514,123 @@ voiceRouter.post(
       const previousVoiceId = user.voiceId;
       const audioBuffer = req.body;
 
-      // Rolling quota protection: evict oldest guest cloned voice before taking a new slot.
-      if (user.isGuest && !previousVoiceId) {
-        let guestVoiceCount = await User.countDocuments({
-          isGuest: true,
-          voiceId: { $ne: null },
+      const createAndSaveVoice = async () => {
+        // Create the new voice before deleting the old one so a failed upload
+        // never destroys the user's existing working voice.
+        const created = await sarvam.voiceCloning.createVoice({
+          file: {
+            data: audioBuffer,
+            filename: `voice-${user._id.toString()}.wav`,
+            contentType: "audio/wav",
+            contentLength: audioBuffer.length,
+          },
+          name: `khudse-${user._id.toString()}`,
+          language,
         });
-        while (guestVoiceCount >= MAX_GUEST_CLONED_VOICES) {
-          const oldest = await User.findOne({
+
+        const voiceId = created.data.voice_id;
+        const referenceText = created.data.reference_text ?? null;
+
+        user.voiceId = voiceId;
+        user.voiceClonedAt = new Date();
+        await user.save();
+
+        return { voiceId, referenceText };
+      };
+
+      let voiceId: string;
+      let referenceText: string | null;
+
+      // Rolling quota protection: serialize guest slot eviction + creation so
+      // concurrent guest clones cannot exceed MAX_GUEST_CLONED_VOICES.
+      if (user.isGuest && !previousVoiceId) {
+        const result = await withGuestEvictionLock(async () => {
+          let guestVoiceCount = await User.countDocuments({
             isGuest: true,
             voiceId: { $ne: null },
-          }).sort({ voiceClonedAt: 1, updatedAt: 1 });
-          if (!oldest || !oldest.voiceId) {
-            break;
+          });
+          const failedEvictIds: string[] = [];
+
+          while (guestVoiceCount >= MAX_GUEST_CLONED_VOICES) {
+            const skipIds = Array.from(
+              new Set([...failedEvictIds, ...getProtectedGuestIds()])
+            );
+            const oldest = await User.findOne({
+              isGuest: true,
+              voiceId: { $ne: null },
+              ...(skipIds.length > 0 ? { _id: { $nin: skipIds } } : {}),
+            }).sort({ voiceClonedAt: 1, updatedAt: 1 });
+            if (!oldest || !oldest.voiceId) {
+              break;
+            }
+            const oldestId = oldest._id.toString();
+            const releaseEviction = beginGuestVoiceEviction(oldestId);
+            if (!releaseEviction) {
+              failedEvictIds.push(oldestId);
+              continue;
+            }
+            try {
+              const claimed = await User.findOne({
+                _id: oldest._id,
+                isGuest: true,
+                voiceId: oldest.voiceId,
+              })
+                .select("voiceId")
+                .lean();
+              if (!claimed || !claimed.voiceId) {
+                failedEvictIds.push(oldestId);
+                continue;
+              }
+              // Swallows 404; throws on real deletion failures so we never orphan a slot.
+              await deleteSarvamVoiceIgnoringNotFound(claimed.voiceId);
+              const cleared = await User.findOneAndUpdate(
+                {
+                  _id: oldest._id,
+                  isGuest: true,
+                  voiceId: claimed.voiceId,
+                },
+                {
+                  $set: {
+                    voiceId: null,
+                    voiceClonedAt: null,
+                  },
+                }
+              );
+              if (cleared) {
+                guestVoiceCount -= 1;
+              } else {
+                failedEvictIds.push(oldestId);
+              }
+            } catch (evictErr) {
+              console.error("Failed to evict oldest guest voice:", evictErr);
+              failedEvictIds.push(oldestId);
+            } finally {
+              releaseEviction();
+            }
           }
-          try {
-            await deleteSarvamVoiceIgnoringNotFound(oldest.voiceId);
-          } catch (evictErr) {
-            console.error("Failed to evict oldest guest voice:", evictErr);
+
+          if (guestVoiceCount >= MAX_GUEST_CLONED_VOICES) {
+            return null;
           }
-          oldest.voiceId = null;
-          oldest.voiceClonedAt = null;
-          await oldest.save();
-          guestVoiceCount -= 1;
+
+          return createAndSaveVoice();
+        });
+
+        if (!result) {
+          res.status(503).json({
+            error:
+              "Guest voice slots are busy right now. Please try again in a moment.",
+          });
+          return;
         }
+
+        voiceId = result.voiceId;
+        referenceText = result.referenceText;
+      } else {
+        const result = await createAndSaveVoice();
+        voiceId = result.voiceId;
+        referenceText = result.referenceText;
       }
-
-      // Create the new voice before deleting the old one so a failed upload
-      // never destroys the user's existing working voice.
-      const created = await sarvam.voiceCloning.createVoice({
-        file: {
-          data: audioBuffer,
-          filename: `voice-${user._id.toString()}.wav`,
-          contentType: "audio/wav",
-          contentLength: audioBuffer.length,
-        },
-        name: `khudse-${user._id.toString()}`,
-        language,
-      });
-
-      const voiceId = created.data.voice_id;
-      const referenceText = created.data.reference_text ?? null;
-
-      user.voiceId = voiceId;
-      user.voiceClonedAt = new Date();
-      await user.save();
 
       if (previousVoiceId && previousVoiceId !== voiceId) {
         try {

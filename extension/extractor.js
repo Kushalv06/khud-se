@@ -1,11 +1,51 @@
 (() => {
   if (window.__khudseExtractor) return;
 
+  const INR_SYMBOL_RE = /(?:₹|\b(?:rs\.?|inr)(?![a-z]))/i;
+
+  const INR_TOKEN_SRC = "(?:₹|\\b(?:rs\\.?|inr)(?![a-z]))";
+
+  const PRICE_TOKEN_SRC = `${INR_TOKEN_SRC}\\s*[0-9][0-9,]*(?:\\.[0-9]{1,2})?`;
+
   const CHECKOUT_INTENT_RE =
-    /\b(buy now|buy at\s*(?:₹|rs\.?|inr)|buy with|place order|place your order|proceed to buy|proceed to pay|proceed to checkout|continue to buy|continue to pay|continue to payment|continue to checkout|click to pay|tap to pay|slide to pay|pay now|pay using|pay with|make payment|complete order|complete purchase|confirm order|checkout|order now|pay\s*(?:₹|rs\.?|inr))\b/i;
+    /\b(buy now|buy at\s*(?:₹|rs\.?|inr)|buy with|place order|place your order|place cash on delivery order|proceed to buy|proceed to pay|proceed to checkout|continue to buy|continue to pay|continue to payment|continue to checkout|use this payment method|click to pay|tap to pay|slide to pay|swipe to pay|slide to order|pay now|pay using|pay with|pay on delivery|make payment|make a payment|complete order|complete purchase|confirm order|confirm cod order|checkout|order now|pay\s*(?:₹|rs\.?|inr))\b/i;
 
   const ANCHORED_CHECKOUT_RE =
-    /^\s*(buy now|buy at\s*(?:₹|rs\.?|inr)|buy with|place order|place your order|proceed to buy|proceed to pay|proceed to checkout|continue to buy|continue to pay|continue to payment|continue to checkout|click to pay|tap to pay|slide to pay|pay now|pay using|pay with|make payment|complete order|complete purchase|confirm order|checkout|order now|pay\s*(?:₹|rs\.?|inr))\b/i;
+    /^\s*(buy now|buy at\s*(?:₹|rs\.?|inr)|buy with|place order|place your order|place cash on delivery order|proceed to buy|proceed to pay|proceed to checkout|continue to buy|continue to pay|continue to payment|continue to checkout|use this payment method|click to pay|tap to pay|slide to pay|swipe to pay|slide to order|pay now|pay using|pay with|pay on delivery|make payment|make a payment|complete order|complete purchase|confirm order|confirm cod order|checkout|order now|pay\s*(?:₹|rs\.?|inr))\b/i;
+
+  const TRAILING_CHECKOUT_RE = new RegExp(
+    `\\b(?:buy now|place order|place your order|place cash on delivery order|proceed to buy|proceed to pay|proceed to checkout|continue to buy|continue to pay|continue to payment|continue to checkout|click to pay|tap to pay|slide to pay|swipe to pay|slide to order|pay now|make payment|make a payment|complete order|complete purchase|confirm order|confirm cod order|order now|pay\\s*${INR_TOKEN_SRC})(?:\\s*${PRICE_TOKEN_SRC}|\\s*\\(\\d+\\)|\\s*[→»›>]+)*\\s*$`,
+    "i"
+  );
+
+  const STANDALONE_CART_CTA_RE = /^\s*(continue|proceed)\s*$/i;
+
+  const EMI_BUTTON_RE =
+    /\b(buy with\s+(?:no[\s-]*cost\s+)?emi|emi\s+(?:plans?|options?|from))\b/i;
+
+  const COD_INFO_RE =
+    /\b(available|unavailable|not available|eligible|eligibility|accepted|supported|know more|learn more|details|policy|options?|info|about)\b/i;
+
+  const ANCHORED_COD_CTA_RE = /^\s*(?:confirm\s+|choose\s+|proceed\s+with\s+)?pay on delivery\b/i;
+
+  const OTHER_STRONG_ACTION_RE =
+    /\b(place order|place your order|place cash on delivery order|confirm order|confirm cod order|proceed to buy|proceed to pay|proceed to checkout|continue to buy|continue to pay|continue to payment|continue to checkout|pay now|make payment|make a payment|complete order|complete purchase|buy now|order now)\b/i;
+
+  const PAYMENT_SETTINGS_URL_RE =
+    /\/(yourpayments|manage-?payments?|payment-?methods?|saved-?cards?|settings?|profile|account\/pay)/i;
+
+  const CHECKOUT_STEP_URL_RE =
+    /\/(cart|viewcart|checkout|bag|basket|buy|spc|payselect|pay|payment|payments)\b/i;
+
+  const STRONG_CHECKOUT_PHRASE_RE =
+    /\b(buy now|buy at\s*(?:₹|rs\.?|inr)|buy with|place order|place your order|place cash on delivery order|proceed to buy|proceed to pay|proceed to checkout|continue to buy|continue to pay|continue to payment|continue to checkout|use this payment method|click to pay|tap to pay|slide to pay|swipe to pay|slide to order|pay now|pay using|pay with|pay on delivery|make payment|make a payment|complete order|complete purchase|confirm order|confirm cod order|order now|pay\s*(?:₹|rs\.?|inr))\b/i;
+
+  const ACTIONABLE_CHECKOUT_LABEL_RE = new RegExp(
+    `^\\s*(?:(?:go to|view|express|secure|quick|fast|1-click|proceed to|continue to)\\s+|(?:(?:\\(\\d+\\)|\\d+\\s*items?|${PRICE_TOKEN_SRC})[\\s·•|:\\-]+){1,2})?checkout(?:[\\s·•|:\\-]+(?:now|\\(\\d+\\)|\\d+\\s*items?|${PRICE_TOKEN_SRC}))*(?:\\s*[→»›>]+)?\\s*$`,
+    "i"
+  );
+
+  const WIDE_ROW_LISTING_RE = /\b(stars?|ratings?|reviews?|bought in past|in stock)\b/i;
 
   const DIGIT_REEL_RE = /^(?:0\s*1\s*2\s*3\s*4\s*5\s*6\s*7\s*8\s*9[\s,]*)+$/;
 
@@ -29,7 +69,8 @@
   const NEGATIVE_INTENT_RE =
     /\b(cancel|track|help|support|login|log in|sign in|sign up|register|remove|delete|apply coupon|logout|log out|wishlist|save for later|share|edit address)\b/i;
 
-  const INR_AMOUNT_RE = /(?:₹|rs\.?|inr)\s*([0-9][0-9,]*(?:\.[0-9]{1,2})?)/gi;
+  const INR_AMOUNT_RE =
+    /(?:₹|\b(?:rs\.?|inr))(?![a-z])\s*([0-9][0-9,]*(?:\.[0-9]{1,2})?)(?![0-9%])/gi;
 
   const RECURRING_SUFFIX_RE = /^\s*\/\s*(?:m|mo|mon|month|yr|year)\b/i;
 
@@ -39,19 +80,29 @@
   const PRODUCT_URL_RE = /\/(?:dp|gp\/product|p\/itm|product|item)\b/i;
 
   const PAY_CHECKOUT_BTN_RE =
-    /\b(place order|place your order|proceed to pay|proceed to checkout|continue to pay|continue to payment|continue to checkout|click to pay|tap to pay|slide to pay|pay now|pay using|make payment|complete order|complete purchase|confirm order|checkout|order now|pay\s*(?:₹|rs\.?|inr))\b/i;
+    /\b(place order|place your order|place cash on delivery order|proceed to pay|proceed to checkout|continue to pay|continue to payment|continue to checkout|use this payment method|click to pay|tap to pay|slide to pay|swipe to pay|slide to order|pay now|pay using|pay on delivery|make payment|make a payment|complete order|complete purchase|confirm order|confirm cod order|checkout|order now|pay\s*(?:₹|rs\.?|inr))\b/i;
 
   const SKIP_SELF_PRICE_RE =
     /\b(mrp|you save|saved|save\s*(?:₹|rs\.?|inr)|cashback|emi|\/mo|per month|free delivery|orders above|bank offer|on exchange|exchange bonus|up to\s*(?:₹|rs\.?|inr)|instant discount|voucher|coupon|extended warranty|damage protection|protection plan|oneassist|onsitego|apply offers)\b|\/\s*(?:m|mo|mon|month|yr|year)\b/i;
 
+  const INCL_TAX_NOTE_RE =
+    /\bincl(?:usive)?\.?\s*(?:of\s*)?(?:all\s*)?(?:(?:gst|taxes?|(?:delivery|handling|platform|packing|convenience)\s*(?:fees?|charges?)|fees?|charges?)(?:\s*(?:,|&|and)\s*)?)+|\bafter\s+(?:wallet|discount|supercoins?|coupon|offers?)\b/gi;
+
+  function sanitizeRowContext(text) {
+    return String(text || "").replace(INCL_TAX_NOTE_RE, " ");
+  }
+
+  const ROW_NON_PAYABLE_RE =
+    /\b(total\s*mrp|\bmrp\b|total\s*discount|\bdiscount\b|total\s*savings?|\bsavings?\b|you\s*sav(?:e|ed|ings?)|wallet|supercoin|delivery\s*(?:fees?|charges?)|handling\s*(?:fees?|charges?)|platform\s*(?:fees?|charges?)|convenience\s*(?:fees?|charges?)|packing\s*(?:fees?|charges?)|surge\s*(?:fees?|charges?)|rain\s*(?:fees?|charges?)|\bgst\b|\btaxes?\b|delivery\s*partner\s*tip|\btip\b)\b/i;
+
   const PROMO_ROW_PENALTY_RE =
-    /\b(bank offer|on exchange|exchange up to|cashback|emi|\/mo|per month|coupon|voucher|instant discount|up to\s*(?:₹|rs\.?|inr)|extended warranty|damage protection|protection plan|oneassist|onsitego|apply offers)\b|\/\s*(?:m|mo|mon|month|yr|year)\b/i;
+    /\b(bank offer|on exchange|exchange up to|cashback|emi|\/mo|per month|coupon|voucher|instant discount|up to\s*(?:₹|rs\.?|inr)|extended warranty|damage protection|protection plan|oneassist|onsitego|apply offers|mrp|discount|savings?|you\s*sav(?:e|ed|ings?)|wallet|supercoin|delivery\s*(?:fees?|charges?)|handling\s*(?:fees?|charges?)|platform\s*(?:fees?|charges?)|convenience\s*(?:fees?|charges?)|packing\s*(?:fees?|charges?)|surge\s*(?:fees?|charges?)|rain\s*(?:fees?|charges?)|\bgst\b|\btaxes?\b|\btip\b)\b|\/\s*(?:m|mo|mon|month|yr|year)\b/i;
 
   const SKIP_PRICE_TEXT_RE =
     /\b(mrp|you save|saved|save\s*(?:₹|rs\.?|inr)|discount|off\b|cashback|emi|coupon|original price|was\s*(?:₹|rs\.?|inr)|free delivery above|orders above)\b/i;
 
   const HIGH_PRIORITY_LABEL_RE =
-    /\b(grand total|to pay|amount payable|total payable|net payable|order total|final total|bill total|payable amount|total amount|pay now)\b/i;
+    /\b(grand total|to pay|amount payable|total payable|net payable|order total|final total|bill total|payable amount|total amount(?!\s*(?:saved|you\s*save|savings?|discount|off))|pay now)\b/i;
 
   const MED_PRIORITY_LABEL_RE = /\b(total|payable|amount due|you pay)\b/i;
 
@@ -60,7 +111,27 @@
   const SHOPPING_URL_RE =
     /\/(cart|viewcart|checkout|bag|pay|payment|order|orders|buy|product|dp|p|itm|item|items|basket|gp\/product)\b/i;
 
-  const CART_URL_RE = /\/(cart|viewcart|checkout|bag|basket|order)\b/i;
+  const CART_URL_RE = /\/(?:cart|viewcart|checkout|bag|basket)(?:\/|$)/i;
+
+  const NON_CART_URL_RE =
+    /\/(?:order[-_](?:history|tracking|track|details?|status|confirmation|feedback|review|summary)|orders|my-orders|track[-_]order|return|refund)(?:\/|$)/i;
+
+  function getUrlPathname(urlStr) {
+    try {
+      return new URL(urlStr).pathname || "/";
+    } catch {
+      return String(urlStr || "").split(/[?#]/)[0];
+    }
+  }
+
+  function isCartOrCheckoutUrl(urlStr) {
+    const pathname = getUrlPathname(urlStr);
+    if (NON_CART_URL_RE.test(pathname)) return false;
+    if (PRODUCT_URL_RE.test(pathname) || /\/[0-9]{5,}\/buy\/?$/i.test(pathname)) {
+      return false;
+    }
+    return CART_URL_RE.test(pathname);
+  }
 
   const MIN_VALID_INR = 10;
   const MAX_VALID_INR = 5000000;
@@ -244,12 +315,17 @@
   function getContextTextForNode(el) {
     const selfText = cleanText(el.textContent);
     const parent = el.parentElement;
-    const parentText = parent ? cleanText(parent.textContent) : "";
+    const parentHasControl =
+      parent &&
+      typeof parent.querySelector === "function" &&
+      Boolean(parent.querySelector("button, input[type='submit'], [role='button']")) &&
+      !(el.closest && el.closest("button, input[type='submit'], [role='button']"));
+    const parentText = parent && !parentHasControl ? cleanText(parent.textContent) : "";
     const meta = `${el.className || ""} ${el.id || ""} ${parent?.className || ""} ${parent?.id || ""}`;
     if (parentText.length > 0 && parentText.length <= 160) {
-      return `${parentText} ${meta}`;
+      return `${parentText} | ${meta}`;
     }
-    return `${selfText} ${meta}`;
+    return `${selfText} | ${meta}`;
   }
 
   function extractPriceFromContainer(container) {
@@ -266,16 +342,25 @@
       const raw = cleanText(el.innerText || el.textContent || "");
       if (raw.length === 0 || raw.length > 36) continue;
       if (isDigitReelText(raw) || isInsideDigitReel(el, container)) continue;
-      if (!/(?:₹|rs\.?|inr)/i.test(raw)) continue;
+      if (!INR_SYMBOL_RE.test(raw)) continue;
       if (isElementHiddenOrStruck(el)) continue;
+      if (
+        el.children.length > 0 &&
+        typeof el.querySelector === "function" &&
+        el.querySelector('del, s, strike, .a-text-price, [data-a-strike="true"]')
+      ) {
+        continue;
+      }
       // Only skip based on this element's OWN short text, never a sibling "62% off" badge
       if (SKIP_SELF_PRICE_RE.test(raw) && !HIGH_PRIORITY_LABEL_RE.test(raw)) {
         continue;
       }
 
       const rowContext = getContextTextForNode(el);
+      const payableRowContext = sanitizeRowContext(rowContext);
       if (
-        EMI_OR_ADDON_ROW_RE.test(rowContext) &&
+        (EMI_OR_ADDON_ROW_RE.test(rowContext) ||
+          ROW_NON_PAYABLE_RE.test(payableRowContext)) &&
         !HIGH_PRIORITY_LABEL_RE.test(rowContext)
       ) {
         continue;
@@ -287,12 +372,24 @@
         if (RECURRING_SUFFIX_RE.test(after)) continue;
         const val = parseInrValue(m[1]);
         if (val === null) continue;
-        const before = raw.slice(Math.max(0, m.index - 12), m.index);
-        if (/[-\u2212]\s*$/.test(before)) continue;
+        const before = raw.slice(0, m.index);
+        if (/(?:\u2212\s*|(?:^|[:(,|])\s*-\s*|-)$/.test(before)) continue;
+        const escapedDigits = m[1].replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+        const negRowRe = new RegExp(
+          `(?:\\u2212\\s*|(?:^|[:(,|])\\s*-\\s*|-)${INR_TOKEN_SRC}\\s*${escapedDigits}(?![0-9,.])`,
+          "i"
+        );
+        if (negRowRe.test(rowContext)) continue;
+        // Guard non-payable sibling amounts inside a high-priority row (e.g. "To Pay ₹450 (You save ₹120)").
+        const nonPayableAmtRe = new RegExp(
+          `\\b(?:you\\s+sav(?:e|ed|ings?)|sav(?:e|ed|ings?)|total\\s*mrp|mrp|discount|cashback|wallet|supercoin|delivery(?:\\s*(?:fees?|charges?))?|handling\\s*(?:fees?|charges?)|platform\\s*(?:fees?|charges?)|tip)\\s*[:\\-]?\\s*${INR_TOKEN_SRC}\\s*${escapedDigits}(?![0-9,.])`,
+          "i"
+        );
+        if (nonPayableAmtRe.test(payableRowContext)) continue;
 
         let score = scoreLabelContext(rowContext);
         if (
-          PROMO_ROW_PENALTY_RE.test(rowContext) &&
+          PROMO_ROW_PENALTY_RE.test(payableRowContext) &&
           !HIGH_PRIORITY_LABEL_RE.test(rowContext)
         ) {
           score -= 45;
@@ -355,6 +452,17 @@
       const list = Array.isArray(offers) ? offers : offers ? [offers] : [];
       for (const offer of list) {
         if (!offer || typeof offer !== "object") continue;
+        const currency = cleanText(
+          offer.priceCurrency ?? product.priceCurrency ?? ""
+        ).toUpperCase();
+        if (
+          currency &&
+          currency !== "INR" &&
+          currency !== "₹" &&
+          currency !== "RS"
+        ) {
+          continue;
+        }
         const rawPrice = offer.price ?? offer.lowPrice ?? offer.highPrice;
         const val = parseInrValue(rawPrice);
         if (val !== null) return val;
@@ -416,7 +524,7 @@
       const raw = cleanText(el.innerText || el.textContent || "");
       if (!raw || raw.length > 36) continue;
       if (isDigitReelText(raw) || isInsideDigitReel(el, document.body)) continue;
-      if (!/(?:₹|rs\.?|inr)/i.test(raw)) continue;
+      if (!INR_SYMBOL_RE.test(raw)) continue;
       if (SKIP_SELF_PRICE_RE.test(raw)) continue;
 
       const rowContext = getContextTextForNode(el);
@@ -442,12 +550,12 @@
         score += 15;
       }
       score += Math.round(scoreLabelContext(rowContext) / 4);
-      if (PROMO_ROW_PENALTY_RE.test(rowContext)) {
+      if (PROMO_ROW_PENALTY_RE.test(sanitizeRowContext(rowContext))) {
         score -= 50;
       }
       if (
         /\b(?:64|128|256|512)\s*gb\b|\b[12]\s*tb\b/i.test(rowContext) &&
-        (rowContext.match(/(?:₹|rs\.?|inr)/gi) || []).length >= 2
+        (rowContext.match(new RegExp(INR_TOKEN_SRC, "gi")) || []).length >= 2
       ) {
         score -= 45;
       }
@@ -474,7 +582,7 @@
       const text = cleanText(el.innerText || el.textContent || "");
       if (text.length === 0 || text.length > 36) continue;
       if (isDigitReelText(text) || isInsideDigitReel(el, document.body)) continue;
-      if (!/(?:₹|rs\.?|inr)/i.test(text)) continue;
+      if (!INR_SYMBOL_RE.test(text)) continue;
       if (SKIP_SELF_PRICE_RE.test(text) || SKIP_PRICE_TEXT_RE.test(text)) continue;
       if (isElementHiddenOrStruck(el) || !isVisibleElement(el)) continue;
 
@@ -662,6 +770,54 @@
     return node;
   }
 
+  function matchesCheckoutLabel(text, tagName) {
+    if (!text || text.length > 120) return false;
+    if (NEGATIVE_INTENT_RE.test(text) || EMI_BUTTON_RE.test(text)) return false;
+
+    const urlStr = window.location.href;
+    const pathname = getUrlPathname(urlStr);
+    const onCartUrl = isCartOrCheckoutUrl(urlStr);
+    if (onCartUrl && STANDALONE_CART_CTA_RE.test(text)) {
+      return true;
+    }
+
+    if (!CHECKOUT_INTENT_RE.test(text)) return false;
+
+    // Narrow "pay on delivery" so static COD eligibility pills/info badges do not trigger pauses.
+    if (/\bpay on delivery\b/i.test(text) && !OTHER_STRONG_ACTION_RE.test(text)) {
+      if (COD_INFO_RE.test(text) || !ANCHORED_COD_CTA_RE.test(text)) return false;
+    }
+
+    // Narrow "use this payment method" so account/wallet settings pages do not trigger pauses.
+    if (
+      /\buse this payment method\b/i.test(text) &&
+      !OTHER_STRONG_ACTION_RE.test(text) &&
+      (PAYMENT_SETTINGS_URL_RE.test(pathname) ||
+        (!onCartUrl && !CHECKOUT_STEP_URL_RE.test(pathname)))
+    ) {
+      return false;
+    }
+
+    // Guard bare "checkout" inside marketing/navigation links so promo banners do not hijack clicks.
+    if (!STRONG_CHECKOUT_PHRASE_RE.test(text)) {
+      if (onCartUrl) return true;
+      if (ACTIONABLE_CHECKOUT_LABEL_RE.test(text)) return true;
+      return false;
+    }
+    return true;
+  }
+
+  function isWideStickyCheckoutLabel(label, onCartUrl) {
+    if (!label || label.length > 85) return false;
+    if (WIDE_ROW_LISTING_RE.test(label)) return false;
+    return (
+      ANCHORED_CHECKOUT_RE.test(label) ||
+      TRAILING_CHECKOUT_RE.test(label) ||
+      ACTIONABLE_CHECKOUT_LABEL_RE.test(label) ||
+      (onCartUrl && STANDALONE_CART_CTA_RE.test(label))
+    );
+  }
+
   function isCheckoutButton(el) {
     if (!el || typeof el.closest !== "function") return null;
     if (el.closest("#khudse-ext-host")) return null;
@@ -673,12 +829,7 @@
     if (semantic && !semantic.closest("#khudse-ext-host")) {
       if (!semantic.disabled && semantic.getAttribute("aria-disabled") !== "true") {
         const text = getCleanButtonLabel(semantic);
-        if (
-          text.length > 0 &&
-          text.length <= 70 &&
-          !NEGATIVE_INTENT_RE.test(text) &&
-          CHECKOUT_INTENT_RE.test(text)
-        ) {
+        if (matchesCheckoutLabel(text, String(semantic.tagName || "").toUpperCase())) {
           return promoteToAttributedButton(semantic);
         }
       }
@@ -686,6 +837,7 @@
 
     // 2. Fallback for styled <div> / <span> React & React Native Web buttons
     // (Flipkart, Meesho, Swiggy, Zomato, Blinkit)
+    const maxBtnWidth = Math.max(440, (Number(window.innerWidth) || 0) * 0.96);
     let node = el.nodeType === 1 ? el : el.parentElement;
     for (let depth = 0; depth < 12 && node; depth += 1) {
       if (node === document.body || node === document.documentElement) break;
@@ -700,7 +852,12 @@
         continue;
       }
 
-      if (rect.width < 48 || rect.width > 440 || rect.height < 22 || rect.height > 100) {
+      if (
+        rect.width < 48 ||
+        rect.width > maxBtnWidth ||
+        rect.height < 22 ||
+        rect.height > 100
+      ) {
         node = node.parentElement;
         continue;
       }
@@ -709,7 +866,7 @@
       if (isSharedCartBuyRow(node)) break;
 
       const label = getCleanButtonLabel(node);
-      if (label && label.length <= 70 && !NEGATIVE_INTENT_RE.test(label)) {
+      if (label && label.length <= 120) {
         let cursor = "";
         try {
           cursor = window.getComputedStyle(node).cursor || "";
@@ -725,19 +882,26 @@
           node.hasAttribute("productactionbuttontype") ||
           node.hasAttribute("actiontype");
 
-        if (isInteractive && CHECKOUT_INTENT_RE.test(label)) {
+        if (
+          isInteractive &&
+          matchesCheckoutLabel(label, String(node.tagName || "").toUpperCase()) &&
+          (rect.width <= 440 ||
+            isWideStickyCheckoutLabel(label, isCartOrCheckoutUrl(window.location.href)))
+        ) {
           return promoteToAttributedButton(node);
         }
 
         // Plain React Native Web <div> (cursor: "auto", no role)
-        if (!role && cursor === "auto") {
+        if (!role && cursor === "auto" && !EMI_BUTTON_RE.test(label) && !NEGATIVE_INTENT_RE.test(label)) {
           const baseLabel = label
-            .replace(/\s*(?:at\s*|a\s*t\s*)?(?:₹|rs\.?|inr)\s*[0-9,.\s]*$/i, "")
+            .replace(/\s*(?:at\s*|a\s*t\s*)?(?:₹|\b(?:rs\.?|inr)(?![a-z]))\s*[0-9,.\s]*$/i, "")
             .trim();
           if (
             baseLabel.length > 0 &&
             baseLabel.length <= 28 &&
-            ANCHORED_CHECKOUT_RE.test(baseLabel)
+            (ANCHORED_CHECKOUT_RE.test(baseLabel) ||
+              (isCartOrCheckoutUrl(window.location.href) &&
+                STANDALONE_CART_CTA_RE.test(baseLabel)))
           ) {
             return promoteToAttributedButton(node);
           }
@@ -758,6 +922,11 @@
     } catch {
       baseRect = null;
     }
+    const rawBtnLabel = getCleanButtonLabel(buttonEl);
+    const labelIsPromo =
+      (SKIP_SELF_PRICE_RE.test(rawBtnLabel) || SKIP_PRICE_TEXT_RE.test(rawBtnLabel)) &&
+      !HIGH_PRIORITY_LABEL_RE.test(rawBtnLabel);
+    const ownLabelPrice = labelIsPromo ? null : extractFirstPriceFromText(rawBtnLabel);
     for (let depth = 0; depth < 3 && cur; depth += 1) {
       if (cur === document.body || cur === document.documentElement) break;
       if (depth > 0 && baseRect) {
@@ -771,17 +940,29 @@
           break;
         }
       }
+      const subtext = cur.getAttribute("subtext") || "";
+      const subIsPromo =
+        (SKIP_SELF_PRICE_RE.test(subtext) || SKIP_PRICE_TEXT_RE.test(subtext)) &&
+        !HIGH_PRIORITY_LABEL_RE.test(subtext);
+      const subVal = subtext && !subIsPromo ? extractFirstPriceFromText(subtext) : null;
+      const siblingRupeePrice = subVal ?? ownLabelPrice;
       const rawPriceAttr =
         cur.getAttribute("price") || cur.getAttribute("data-price") || "";
       if (rawPriceAttr) {
         const attrVal = parseInrValue(rawPriceAttr);
-        if (attrVal !== null) return attrVal;
+        if (attrVal !== null) {
+          // Guard against paise-scale inflation (e.g. data-price="99900" next to "₹999").
+          if (
+            siblingRupeePrice !== null &&
+            attrVal >= siblingRupeePrice * 50 &&
+            attrVal <= siblingRupeePrice * 120
+          ) {
+            return siblingRupeePrice;
+          }
+          return attrVal;
+        }
       }
-      const subtext = cur.getAttribute("subtext") || "";
-      if (subtext) {
-        const subVal = extractFirstPriceFromText(subtext);
-        if (subVal !== null) return subVal;
-      }
+      if (subVal !== null) return subVal;
       cur = cur.parentElement;
     }
     return null;
@@ -794,7 +975,7 @@
 
     const btnLabel = getCleanButtonLabel(buttonEl);
     const isCartOrPayFlow =
-      CART_URL_RE.test(urlStr) || PAY_CHECKOUT_BTN_RE.test(btnLabel);
+      isCartOrCheckoutUrl(urlStr) || PAY_CHECKOUT_BTN_RE.test(btnLabel);
     const isProductPage =
       !isCartOrPayFlow &&
       (PRODUCT_URL_RE.test(urlStr) ||
@@ -969,13 +1150,13 @@
     }
 
     // Signal B: Cart item list
-    if (!itemName && CART_URL_RE.test(urlStr)) {
+    if (!itemName && isCartOrCheckoutUrl(urlStr)) {
       const cartItem = extractItemFromCartContainer(buttonEl, hostname);
       if (cartItem && !isGenericItemTitle(cartItem)) itemName = cartItem;
     }
 
     // Signal B2: Explicit product title selectors on product pages (before generic H1 scan)
-    if (!itemName && !CART_URL_RE.test(urlStr)) {
+    if (!itemName && !isCartOrCheckoutUrl(urlStr)) {
       const explicitTitleEls = document.querySelectorAll(
         '#productTitle, #titleSection h1#title, #ebooksProductTitle, [data-testid="product-title"]'
       );

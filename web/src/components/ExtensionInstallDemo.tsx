@@ -541,7 +541,7 @@ export function ExtensionInstallDemo({
                           khudse-extension.zip
                         </p>
                         <p className="text-[10px] text-[#8FA59E]">
-                          128 KB · Done
+                          138 KB · Done
                         </p>
                       </div>
                     </div>
@@ -735,10 +735,10 @@ export function ExtensionInstallDemo({
                       transition={{ duration: 0.26, ease: EDITORIAL_EASE }}
                       className="overflow-hidden border-b border-white/[0.07] bg-[#1A2220]"
                     >
-                      <div className="flex items-center gap-2 px-4 py-2">
+                      <div className="flex flex-wrap items-center gap-1.5 px-3 py-2 sm:gap-2 sm:px-4">
                         <div
                           ref={loadBtnRef}
-                          className={`rounded-full border px-3 py-1 text-[10.5px] font-medium transition-colors ${
+                          className={`whitespace-nowrap rounded-full border px-2.5 py-1 text-[10px] font-medium transition-colors sm:px-3 sm:text-[10.5px] ${
                             step === 3 && !installed
                               ? "border-[#34D399]/70 bg-[#34D399]/15 text-[#A7F3D0]"
                               : "border-white/15 bg-white/[0.04] text-[#D7E3DF]"
@@ -746,10 +746,10 @@ export function ExtensionInstallDemo({
                         >
                           Load unpacked
                         </div>
-                        <div className="rounded-full border border-white/12 px-3 py-1 text-[10.5px] text-[#8FA59E]">
+                        <div className="whitespace-nowrap rounded-full border border-white/12 px-2.5 py-1 text-[10px] text-[#8FA59E] sm:px-3 sm:text-[10.5px]">
                           Pack extension
                         </div>
-                        <div className="rounded-full border border-white/12 px-3 py-1 text-[10.5px] text-[#8FA59E]">
+                        <div className="whitespace-nowrap rounded-full border border-white/12 px-2.5 py-1 text-[10px] text-[#8FA59E] sm:px-3 sm:text-[10.5px]">
                           Update
                         </div>
                       </div>

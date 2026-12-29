@@ -10,7 +10,7 @@ export class Pcm16Downsampler {
   }
 
   process(input: Int16Array): Int16Array {
-    if (input.length === 0 || this.ratio <= 1) {
+    if (input.length === 0 || this.ratio === 1) {
       return input;
     }
 
@@ -21,6 +21,40 @@ export class Pcm16Downsampler {
     }
     for (let i = 0; i < input.length; i += 1) {
       combined[this.carry.length + i] = input[i];
+    }
+
+    // Linearly upsample lower-rate mics (e.g. 8 kHz / 11.025 kHz Bluetooth SCO/HFP)
+    // so Sarvam STT configured for 16 kHz receives accurate 1x-speed audio.
+    if (this.ratio < 1) {
+      if (totalLength < 2) {
+        this.carry = Array.from(combined);
+        return new Int16Array(0);
+      }
+
+      const maxOutputs = Math.floor((totalLength - 1 - this.position) / this.ratio) + 1;
+      if (maxOutputs <= 0) {
+        this.carry = Array.from(combined);
+        return new Int16Array(0);
+      }
+
+      const output = new Int16Array(maxOutputs);
+      let outIndex = 0;
+      let cursor = this.position;
+
+      while (cursor <= totalLength - 1 && outIndex < maxOutputs) {
+        const leftIdx = Math.floor(cursor);
+        const rightIdx = Math.min(leftIdx + 1, totalLength - 1);
+        const frac = cursor - leftIdx;
+        const sample = combined[leftIdx] * (1 - frac) + combined[rightIdx] * frac;
+        output[outIndex] = Math.max(-32768, Math.min(32767, Math.round(sample)));
+        outIndex += 1;
+        cursor += this.ratio;
+      }
+
+      const consumed = Math.min(Math.floor(cursor), totalLength - 1);
+      this.position = cursor - consumed;
+      this.carry = Array.from(combined.subarray(consumed));
+      return outIndex === output.length ? output : output.subarray(0, outIndex);
     }
 
     const maxOutputs = Math.floor((totalLength - this.position) / this.ratio);

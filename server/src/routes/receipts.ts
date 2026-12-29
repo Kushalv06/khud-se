@@ -3,7 +3,7 @@ import { Types } from "mongoose";
 import { SarvamAIError } from "sarvamai";
 import { z } from "zod";
 import { requireAuth } from "../middleware/auth";
-import { isRateLimitExemptUser } from "../middleware/rateLimit";
+import { consumeQuota, isRateLimitExemptUser } from "../middleware/rateLimit";
 import { User } from "../models/User";
 import {
   SPEND_CATEGORIES,
@@ -24,6 +24,9 @@ const ALLOWED_MIME_TYPES = new Set([
 const DOC_AI_POLL_INTERVAL_MS = 1_500;
 const DOC_AI_MAX_WAIT_MS = 35_000;
 const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
+const MAX_FUTURE_SKEW_MS = 24 * 60 * 60 * 1000;
+export const MIN_RECEIPT_AMOUNT_INR = 1;
+export const MAX_RECEIPT_AMOUNT_INR = 1_000_000;
 const TERMINAL_STATUSES = new Set([
   "completed",
   "partially_completed",
@@ -76,21 +79,33 @@ const extractedFieldsSchema = z
   })
   .passthrough();
 
-function parsePositiveInrAmount(value: unknown): number | null {
-  if (typeof value === "number" && Number.isFinite(value) && value > 0) {
-    return Math.round(value * 100) / 100;
-  }
-  if (typeof value === "string") {
-    const cleaned = value.replace(/[₹,\s]|INR|Rs\.?/gi, "").trim();
-    const num = Number(cleaned);
-    if (Number.isFinite(num) && num > 0) {
-      return Math.round(num * 100) / 100;
+export function parsePositiveInrAmount(value: unknown): number | null {
+  let num: number | null = null;
+  if (typeof value === "number" && Number.isFinite(value)) {
+    num = value;
+  } else if (typeof value === "string") {
+    const cleaned = value
+      .replace(/[₹,\s]|INR|Rs\.?/gi, "")
+      .replace(/\/-$/, "")
+      .trim();
+    if (cleaned.length > 0) {
+      const parsed = Number(cleaned);
+      if (Number.isFinite(parsed)) {
+        num = parsed;
+      }
     }
   }
-  return null;
+  if (
+    num === null ||
+    num < MIN_RECEIPT_AMOUNT_INR ||
+    num > MAX_RECEIPT_AMOUNT_INR
+  ) {
+    return null;
+  }
+  return Math.round(num * 100) / 100;
 }
 
-function normalizeCategory(value: unknown): SpendCategory {
+export function normalizeCategory(value: unknown): SpendCategory {
   if (typeof value === "string") {
     const normalized = value.trim().toLowerCase();
     if ((SPEND_CATEGORIES as readonly string[]).includes(normalized)) {
@@ -100,14 +115,192 @@ function normalizeCategory(value: unknown): SpendCategory {
   return "other";
 }
 
-function parseSpendDate(value: unknown): Date {
-  if (typeof value === "string" && value.trim().length > 0) {
-    const parsed = new Date(value.trim());
-    if (!Number.isNaN(parsed.getTime())) {
-      return parsed;
-    }
+function expandTwoDigitYear(rawYear: string): number {
+  const num = Number(rawYear);
+  if (rawYear.length === 2) {
+    return num <= 69 ? 2000 + num : 1900 + num;
   }
-  return new Date();
+  return num;
+}
+
+function parseTzOffsetMinutes(tzToken: string | undefined): number | null {
+  if (!tzToken) {
+    return 0;
+  }
+  const upper = tzToken.toUpperCase();
+  if (upper === "Z" || upper === "UTC" || upper === "GMT") {
+    return 0;
+  }
+  if (upper === "IST") {
+    return 330;
+  }
+  const match = /^([+-])(\d{2}):?(\d{2})$/.exec(upper);
+  if (!match) {
+    return null;
+  }
+  const sign = match[1] === "-" ? -1 : 1;
+  const hours = Number(match[2]);
+  const minutes = Number(match[3]);
+  if (hours > 23 || minutes > 59) {
+    return null;
+  }
+  return sign * (hours * 60 + minutes);
+}
+
+function makeValidatedUtcDateTime(
+  year: number,
+  month: number,
+  day: number,
+  hourRaw?: string,
+  minuteRaw?: string,
+  secondRaw?: string,
+  meridiemRaw?: string,
+  tzToken?: string
+): Date | null {
+  if (
+    !Number.isInteger(year) ||
+    !Number.isInteger(month) ||
+    !Number.isInteger(day) ||
+    month < 1 ||
+    month > 12 ||
+    day < 1 ||
+    day > 31
+  ) {
+    return null;
+  }
+
+  let hour = hourRaw !== undefined ? Number(hourRaw) : 0;
+  const minute = minuteRaw !== undefined ? Number(minuteRaw) : 0;
+  const second = secondRaw !== undefined ? Number(secondRaw) : 0;
+
+  if (
+    !Number.isInteger(hour) ||
+    !Number.isInteger(minute) ||
+    !Number.isInteger(second) ||
+    minute < 0 ||
+    minute > 59 ||
+    second < 0 ||
+    second > 59
+  ) {
+    return null;
+  }
+
+  if (meridiemRaw) {
+    const meridiem = meridiemRaw.toUpperCase();
+    if (hour < 1 || hour > 12) {
+      return null;
+    }
+    if (meridiem === "AM") {
+      hour = hour === 12 ? 0 : hour;
+    } else if (meridiem === "PM") {
+      hour = hour === 12 ? 12 : hour + 12;
+    } else {
+      return null;
+    }
+  } else if (hour < 0 || hour > 23) {
+    return null;
+  }
+
+  const tzOffsetMinutes = parseTzOffsetMinutes(tzToken);
+  if (tzOffsetMinutes === null) {
+    return null;
+  }
+
+  const localAsUtc = new Date(Date.UTC(year, month - 1, day, hour, minute, second));
+  if (
+    localAsUtc.getUTCFullYear() !== year ||
+    localAsUtc.getUTCMonth() !== month - 1 ||
+    localAsUtc.getUTCDate() !== day ||
+    localAsUtc.getUTCHours() !== hour ||
+    localAsUtc.getUTCMinutes() !== minute ||
+    localAsUtc.getUTCSeconds() !== second
+  ) {
+    return null;
+  }
+
+  return new Date(localAsUtc.getTime() - tzOffsetMinutes * 60_000);
+}
+
+function rejectClearlyFutureDate(candidate: Date, now: Date): Date | null {
+  const candMs = candidate.getTime();
+  if (Number.isNaN(candMs)) {
+    return now;
+  }
+  if (candMs - now.getTime() > MAX_FUTURE_SKEW_MS) {
+    return null;
+  }
+  return candidate;
+}
+
+export function parseSpendDate(value: unknown, now = new Date()): Date | null {
+  if (typeof value !== "string") {
+    return now;
+  }
+  const trimmed = value.trim();
+  if (trimmed.length === 0) {
+    return now;
+  }
+
+  // Prefer explicit YYYY-MM-DD / YYYY/MM/DD / YYYY.MM.DD dates (optional time;
+  // naive timestamps are always interpreted deterministically as UTC).
+  const ymdMatch =
+    /^(\d{4})[\/.-](\d{1,2})[\/.-](\d{1,2})(?:[T\s]+(\d{1,2}):(\d{2})(?::(\d{2}))?(?:\.\d{1,3})?(?:\s*(AM|PM))?(?:\s*(Z|UTC|GMT|IST|[+-]\d{2}:?\d{2}))?)?$/i.exec(
+      trimmed
+    );
+  if (ymdMatch) {
+    const dt = makeValidatedUtcDateTime(
+      Number(ymdMatch[1]),
+      Number(ymdMatch[2]),
+      Number(ymdMatch[3]),
+      ymdMatch[4],
+      ymdMatch[5],
+      ymdMatch[6],
+      ymdMatch[7],
+      ymdMatch[8]
+    );
+    return dt ? rejectClearlyFutureDate(dt, now) : now;
+  }
+
+  // Handle Indian DD/MM/YYYY, DD-MM-YYYY, DD.MM.YYYY, and 2-digit years (optional time).
+  const dmyMatch =
+    /^(\d{1,2})[\/.-](\d{1,2})[\/.-](\d{2}|\d{4})(?:[T\s]+(\d{1,2}):(\d{2})(?::(\d{2}))?(?:\.\d{1,3})?(?:\s*(AM|PM))?(?:\s*(Z|UTC|GMT|IST|[+-]\d{2}:?\d{2}))?)?$/i.exec(
+      trimmed
+    );
+  if (dmyMatch) {
+    const first = Number(dmyMatch[1]);
+    const second = Number(dmyMatch[2]);
+    const year = expandTwoDigitYear(dmyMatch[3]);
+    let dt = makeValidatedUtcDateTime(
+      year,
+      second,
+      first,
+      dmyMatch[4],
+      dmyMatch[5],
+      dmyMatch[6],
+      dmyMatch[7],
+      dmyMatch[8]
+    );
+    // If the second token exceeds 12 (unambiguous MM/DD/YYYY), swap once.
+    if (!dt && second > 12 && first <= 12) {
+      dt = makeValidatedUtcDateTime(
+        year,
+        first,
+        second,
+        dmyMatch[4],
+        dmyMatch[5],
+        dmyMatch[6],
+        dmyMatch[7],
+        dmyMatch[8]
+      );
+    }
+    return dt ? rejectClearlyFutureDate(dt, now) : now;
+  }
+
+  const parsed = new Date(trimmed);
+  if (Number.isNaN(parsed.getTime())) {
+    return now;
+  }
+  return rejectClearlyFutureDate(parsed, now);
 }
 
 function sanitizeFilename(rawHeader: unknown, mimeType: string): string {
@@ -120,8 +313,13 @@ function sanitizeFilename(rawHeader: unknown, mimeType: string): string {
   if (typeof rawHeader !== "string" || rawHeader.trim().length === 0) {
     return `receipt.${ext}`;
   }
-  const safe = rawHeader
-    .trim()
+  let decoded = rawHeader.trim();
+  try {
+    decoded = decodeURIComponent(decoded);
+  } catch {
+    // Keep trimmed header value if percent-encoding is malformed.
+  }
+  const safe = decoded
     .replace(/[^a-zA-Z0-9._-]/g, "_")
     .slice(0, 80);
   return safe.length > 0 ? safe : `receipt.${ext}`;
@@ -222,14 +420,14 @@ receiptsRouter.post(
       const userId = new Types.ObjectId(req.userId);
       const isGuest = Boolean(userDoc.isGuest);
       if (!isRateLimitExemptUser(req.userId)) {
-        const existingScanCount = isGuest
-          ? await SpendLog.countDocuments({ userId })
-          : await SpendLog.countDocuments({
-              userId,
-              createdAt: { $gte: new Date(Date.now() - 24 * 60 * 60 * 1000) },
-            });
-        const maxScans = isGuest ? 25 : 50;
-        if (existingScanCount >= maxScans) {
+        const scanQuota = consumeQuota(
+          "receipt_scan",
+          String(req.userId),
+          isGuest ? 25 : 50,
+          24 * 60 * 60 * 1000
+        );
+        if (!scanQuota.allowed) {
+          res.setHeader("Retry-After", String(scanQuota.retryAfterSec));
           res.status(429).json({
             error: isGuest
               ? "Demo limit reached. Create a free account to continue."
@@ -301,7 +499,7 @@ receiptsRouter.post(
       if (amount === null) {
         res.status(422).json({
           error:
-            "Could not read a valid ₹ amount from this receipt. Try a clearer screenshot or PDF.",
+            "Could not read a valid amount between ₹1 and ₹10,00,000 from this receipt. Try a clearer screenshot or PDF.",
         });
         return;
       }
@@ -312,6 +510,13 @@ receiptsRouter.post(
           : "Merchant";
       const category = normalizeCategory(fields.category);
       const spendDate = parseSpendDate(fields.date);
+      if (spendDate === null) {
+        res.status(422).json({
+          error:
+            "Receipt date appears to be in the future. Upload a valid past or current receipt.",
+        });
+        return;
+      }
       const rawSummary =
         typeof fields.summary === "string" && fields.summary.trim().length > 0
           ? fields.summary.trim().slice(0, 500)

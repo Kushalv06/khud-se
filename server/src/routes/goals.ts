@@ -227,7 +227,7 @@ goalsRouter.get("/", async (req: Request, res: Response): Promise<void> => {
       totalCalls += row.count;
       if (row._id === "vaulted") {
         vaultedCount = row.count;
-        totalSaved = row.totalPrice;
+        totalSaved = Math.round(row.totalPrice);
       } else if (row._id === "unlocked") {
         unlockedCount = row.count;
       }

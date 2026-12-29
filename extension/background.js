@@ -9,6 +9,7 @@ const LEGACY_STATS_KEYS = [
   "localPauseCount",
 ];
 const POPUP_TIMEOUT_MS = 10000;
+const CALL_AUTH_TIMEOUT_MS = 15000;
 
 function storageGet(area, defaults) {
   return new Promise((resolve) => {
@@ -137,34 +138,65 @@ async function resolveAuthAndPrefs() {
   const existing = await getStoredProdToken();
 
   if (existing) {
+    let meRes;
     try {
-      const meRes = await fetch(`${PROD_API_BASE}/api/auth/me`, {
+      meRes = await fetch(`${PROD_API_BASE}/api/auth/me`, {
         headers: { Authorization: `Bearer ${existing}` },
+        signal: AbortSignal.timeout(CALL_AUTH_TIMEOUT_MS),
       });
-      if (meRes.ok) {
-        const data = await meRes.json();
-        return {
-          token: existing,
-          defaultLang: data?.user?.defaultLang || "en-IN",
-          defaultSpeaker: data?.user?.defaultSpeaker || null,
-          voiceMode: data?.user?.voiceId ? "clone" : "bulbul",
-        };
-      }
-      if (meRes.status === 401) {
-        chrome.storage.local.remove([
-          PROD_TOKEN_KEY,
-          LEGACY_TOKEN_KEY,
-          ...LEGACY_STATS_KEYS,
-        ]);
-      }
-    } catch {
-      // Fall through to guest login if /me request fails.
+    } catch (err) {
+      const isTimeout =
+        err &&
+        (err.name === "TimeoutError" || err.name === "AbortError");
+      throw new Error(
+        isTimeout
+          ? "Server is still waking up. Your session is safe, please retry in a moment."
+          : "Could not reach KhudSe server. Your session is safe, please retry in a moment."
+      );
+    }
+
+    if (meRes.ok) {
+      const data = await meRes.json();
+      return {
+        token: existing,
+        defaultLang: data?.user?.defaultLang || "en-IN",
+        defaultSpeaker: data?.user?.defaultSpeaker || null,
+        voiceMode: data?.user?.voiceId ? "clone" : "bulbul",
+      };
+    }
+
+    if (meRes.status === 401) {
+      await storageRemove("local", [
+        PROD_TOKEN_KEY,
+        LEGACY_TOKEN_KEY,
+        ...LEGACY_STATS_KEYS,
+      ]);
+    } else if (meRes.status === 429) {
+      throw new Error(
+        "Server is busy right now (429). Your session is safe, please retry shortly."
+      );
+    } else {
+      throw new Error(
+        `KhudSe server is temporarily unavailable (${meRes.status}). Your session is safe, please retry in a moment.`
+      );
     }
   }
 
-  const guestRes = await fetch(`${PROD_API_BASE}/api/auth/guest`, {
-    method: "POST",
-  });
+  let guestRes;
+  try {
+    guestRes = await fetch(`${PROD_API_BASE}/api/auth/guest`, {
+      method: "POST",
+      signal: AbortSignal.timeout(CALL_AUTH_TIMEOUT_MS),
+    });
+  } catch (err) {
+    const isTimeout =
+      err && (err.name === "TimeoutError" || err.name === "AbortError");
+    throw new Error(
+      isTimeout
+        ? "Server is still waking up. Please retry in a moment."
+        : "Could not reach KhudSe server. Please retry in a moment."
+    );
+  }
   if (!guestRes.ok) {
     const errText = await guestRes.text().catch(() => "");
     throw new Error(
@@ -172,8 +204,8 @@ async function resolveAuthAndPrefs() {
     );
   }
   const guestData = await guestRes.json();
-  chrome.storage.local.remove(LEGACY_STATS_KEYS);
-  chrome.storage.local.set({ [PROD_TOKEN_KEY]: guestData.token });
+  await storageRemove("local", LEGACY_STATS_KEYS);
+  await storageSet("local", { [PROD_TOKEN_KEY]: guestData.token });
   return {
     token: guestData.token,
     defaultLang: guestData?.user?.defaultLang || "en-IN",

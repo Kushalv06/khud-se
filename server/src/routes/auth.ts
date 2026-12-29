@@ -37,6 +37,44 @@ const loginIpLimiter = createRateLimiter({
   message: "Too many login attempts. Please wait a few minutes and try again.",
 });
 
+// In-process coordination between guest voice eviction (voice.ts) and /upgrade
+// so eviction never deletes a voice for a user transitioning to isGuest: false.
+const upgradingGuestCounts = new Map<string, number>();
+const evictingGuestVoices = new Map<string, Promise<void>>();
+
+export function getProtectedGuestIds(): string[] {
+  const ids = new Set<string>();
+  for (const id of upgradingGuestCounts.keys()) {
+    ids.add(id);
+  }
+  for (const id of evictingGuestVoices.keys()) {
+    ids.add(id);
+  }
+  return Array.from(ids);
+}
+
+export function beginGuestVoiceEviction(userId: string): (() => void) | null {
+  if (upgradingGuestCounts.has(userId) || evictingGuestVoices.has(userId)) {
+    return null;
+  }
+  let release!: () => void;
+  const done = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  evictingGuestVoices.set(userId, done);
+  let released = false;
+  return () => {
+    if (released) {
+      return;
+    }
+    released = true;
+    if (evictingGuestVoices.get(userId) === done) {
+      evictingGuestVoices.delete(userId);
+    }
+    release();
+  };
+}
+
 const registerSchema = z.object({
   name: z.string().trim().min(1, "Name is required"),
   email: z.string().trim().toLowerCase().pipe(z.email("Valid email is required")),
@@ -222,6 +260,95 @@ authRouter.post("/guest", guestIpLimiter, async (_req: Request, res: Response): 
   } catch (err) {
     console.error("Guest demo creation error:", err);
     res.status(500).json({ error: "Failed to create guest demo session" });
+  }
+});
+
+authRouter.post("/upgrade", registerIpLimiter, requireAuth, async (req: Request, res: Response): Promise<void> => {
+  const parsed = registerSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({
+      error: "Validation failed",
+      details: parsed.error.issues.map((issue) => ({
+        field: issue.path.join("."),
+        message: issue.message,
+      })),
+    });
+    return;
+  }
+
+  const { name, email, password } = parsed.data;
+
+  try {
+    const currentUser = await User.findById(req.userId);
+    if (!currentUser) {
+      res.status(404).json({ error: "User not found" });
+      return;
+    }
+
+    if (!currentUser.isGuest) {
+      res.status(400).json({ error: "Only guest accounts can be upgraded" });
+      return;
+    }
+
+    const emailTaken = await User.findOne({
+      email,
+      _id: { $ne: currentUser._id },
+    }).lean();
+    if (emailTaken) {
+      res.status(409).json({ error: "Email is already registered" });
+      return;
+    }
+
+    const userIdStr = currentUser._id.toString();
+    upgradingGuestCounts.set(
+      userIdStr,
+      (upgradingGuestCounts.get(userIdStr) ?? 0) + 1
+    );
+    try {
+      const activeEviction = evictingGuestVoices.get(userIdStr);
+      if (activeEviction) {
+        await activeEviction;
+      }
+
+      const passwordHash = await bcrypt.hash(password, 10);
+      const upgraded = await User.findOneAndUpdate(
+        { _id: currentUser._id, isGuest: true },
+        {
+          $set: {
+            name,
+            email,
+            passwordHash,
+            isGuest: false,
+          },
+        },
+        { new: true }
+      );
+
+      if (!upgraded) {
+        res.status(400).json({ error: "Only guest accounts can be upgraded" });
+        return;
+      }
+
+      const token = signAuthToken(upgraded._id.toString(), false);
+      res.status(200).json({
+        token,
+        user: toPublicUser(upgraded),
+      });
+    } finally {
+      const remaining = (upgradingGuestCounts.get(userIdStr) ?? 1) - 1;
+      if (remaining <= 0) {
+        upgradingGuestCounts.delete(userIdStr);
+      } else {
+        upgradingGuestCounts.set(userIdStr, remaining);
+      }
+    }
+  } catch (err) {
+    if (isDuplicateKeyError(err)) {
+      res.status(409).json({ error: "Email is already registered" });
+      return;
+    }
+    console.error("Upgrade guest account error:", err);
+    res.status(500).json({ error: "Internal server error" });
   }
 });
 

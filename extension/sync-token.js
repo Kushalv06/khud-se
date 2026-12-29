@@ -23,12 +23,16 @@
     "popupCache",
     "localSavedTotal",
     "localPauseCount",
+    "vaultedProducts",
+    "unlockedProducts",
   ];
   const CLEAR_ON_SWITCH_KEYS = [
     "authToken",
     "popupCache",
     "localSavedTotal",
     "localPauseCount",
+    "vaultedProducts",
+    "unlockedProducts",
   ];
 
   let hadWebToken = false;

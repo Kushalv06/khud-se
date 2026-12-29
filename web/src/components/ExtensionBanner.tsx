@@ -11,7 +11,7 @@ const SARVAM_STACK = [
   "Bulbul v4 Flash",
   "Sarvam 105B",
   "Sarvam Prism",
-  "Token Factory",
+  "Token Factory (optional)",
   "Dictate",
   "Document AI",
   "EmbeddingGemma 2 (Sarvam API)",

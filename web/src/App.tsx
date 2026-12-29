@@ -11,6 +11,7 @@ import {
   loginAsGuest,
   loginUser,
   registerUser,
+  upgradeGuestAccount,
   type BulbulVoiceItem,
   type DebateSessionItem,
   type GoalItem,
@@ -222,6 +223,9 @@ export default function App() {
   const userRef = useRef<UserProfile | null>(user);
   const micMutedRef = useRef(false);
   const noisyRoomModeRef = useRef(false);
+  const handlePlaceOrderRef = useRef<
+    (payload: { item: string; price: number }) => Promise<void>
+  >(async () => {});
 
   callStatusRef.current = callStatus;
   isAiGeneratingRef.current = isAiGenerating;
@@ -309,7 +313,10 @@ export default function App() {
       })
       .catch((err) => {
         if (cancelled) return;
-        if (err instanceof ApiError && err.status === 401) {
+        if (
+          err instanceof ApiError &&
+          (err.status === 401 || err.status === 404)
+        ) {
           localStorage.removeItem(TOKEN_STORAGE_KEY);
           setToken(null);
           setUser(null);
@@ -334,6 +341,8 @@ export default function App() {
     if (!isEmbedMode || window.parent === window) return;
 
     const onMessage = (event: MessageEvent<unknown>) => {
+      if (event.origin !== window.location.origin) return;
+      if (event.source !== window.parent) return;
       const data = event.data;
       if (
         !data ||
@@ -354,7 +363,10 @@ export default function App() {
     };
 
     window.addEventListener("message", onMessage);
-    window.parent.postMessage({ type: "KHUDSE_EMBED_READY" }, "*");
+    window.parent.postMessage(
+      { type: "KHUDSE_EMBED_READY" },
+      window.location.origin
+    );
 
     return () => {
       window.removeEventListener("message", onMessage);
@@ -475,9 +487,11 @@ export default function App() {
     stream?.getTracks().forEach((track) => track.stop());
 
     if (captureCtx && captureCtx.state !== "closed") {
+      captureCtx.onstatechange = null;
       await captureCtx.close();
     }
     if (playbackCtx && playbackCtx.state !== "closed") {
+      playbackCtx.onstatechange = null;
       await playbackCtx.close();
     }
 
@@ -539,9 +553,15 @@ export default function App() {
         const outcome = lastVerdictOutcomeRef.current;
         lastVerdictOutcomeRef.current = null;
         if (outcome) {
-          window.parent.postMessage({ type: "KHUDSE_VERDICT", outcome }, "*");
+          window.parent.postMessage(
+            { type: "KHUDSE_VERDICT", outcome },
+            window.location.origin
+          );
         } else {
-          window.parent.postMessage({ type: "KHUDSE_EMBED_CLOSE" }, "*");
+          window.parent.postMessage(
+            { type: "KHUDSE_EMBED_CLOSE" },
+            window.location.origin
+          );
         }
       }
     }
@@ -600,11 +620,17 @@ export default function App() {
     try {
       const response =
         payload.mode === "register"
-          ? await registerUser({
-              name: payload.name,
-              email: payload.email,
-              password: payload.password,
-            })
+          ? user?.isGuest && token
+            ? await upgradeGuestAccount(token, {
+                name: payload.name,
+                email: payload.email,
+                password: payload.password,
+              })
+            : await registerUser({
+                name: payload.name,
+                email: payload.email,
+                password: payload.password,
+              })
           : await loginUser({
               email: payload.email,
               password: payload.password,
@@ -639,6 +665,9 @@ export default function App() {
     setToken(null);
     setUser(null);
     setAuthError(null);
+    setCallError(null);
+    setExtensionCall(null);
+    lastCallPayloadRef.current = null;
     setLastVerdictBanner(null);
   }
 
@@ -647,6 +676,21 @@ export default function App() {
 
     const captureCtx = new AudioContext({ sampleRate: 16000 });
     const playbackCtx = new AudioContext({ sampleRate: 24000 });
+    const attachAudioStateRecovery = (ctx: AudioContext) => {
+      ctx.onstatechange = () => {
+        if (stoppingRef.current) return;
+        const state = ctx.state as string;
+        if (
+          (state === "suspended" || state === "interrupted") &&
+          (callStatusRef.current === "connecting" ||
+            callStatusRef.current === "live")
+        ) {
+          void ctx.resume().catch(() => {});
+        }
+      };
+    };
+    attachAudioStateRecovery(captureCtx);
+    attachAudioStateRecovery(playbackCtx);
     const captureResumePromise = captureCtx.resume();
     const playbackResumePromise = playbackCtx.resume();
     const streamPromise = navigator.mediaDevices.getUserMedia({
@@ -946,7 +990,12 @@ export default function App() {
 
     ws.onclose = (event) => {
       if (stoppingRef.current) return;
-      if (event.code === 4001) {
+      const isAuthExpired = event.code === 4001;
+      if (isAuthExpired) {
+        localStorage.removeItem(TOKEN_STORAGE_KEY);
+        tokenRef.current = null;
+        setToken(null);
+        setUser(null);
         setCallError("Authentication expired. Please sign in again.");
       } else if (event.code === 4029) {
         setCallError((prev) =>
@@ -970,7 +1019,9 @@ export default function App() {
         setIsAiGenerating(false);
         setUserPartial("");
         setCallStatus("idle");
-        void refreshAccountData(activeToken);
+        if (!isAuthExpired && tokenRef.current) {
+          void refreshAccountData(tokenRef.current);
+        }
       });
     };
 
@@ -1057,10 +1108,12 @@ export default function App() {
     activeWs.send(JSON.stringify({ type: "manual_vault" }));
   }
 
+  handlePlaceOrderRef.current = handlePlaceOrder;
+
   const handleRetryCall = useCallback(() => {
     const last = lastCallPayloadRef.current;
     if (last && callStatusRef.current === "idle") {
-      void handlePlaceOrder(last);
+      void handlePlaceOrderRef.current(last);
     }
   }, []);
 
@@ -1124,7 +1177,10 @@ export default function App() {
             <button
               type="button"
               onClick={() =>
-                window.parent.postMessage({ type: "KHUDSE_EMBED_CLOSE" }, "*")
+                window.parent.postMessage(
+                  { type: "KHUDSE_EMBED_CLOSE" },
+                  window.location.origin
+                )
               }
               className="text-xs text-white/50 underline underline-offset-4 transition-colors hover:text-white/85"
             >
@@ -1188,7 +1244,7 @@ export default function App() {
       {/* Cold-start floating indicator while connecting */}
       {showColdStartNote && overlayOpen && callStatus === "connecting" && (
         <div
-          className="fixed bottom-6 left-1/2 z-[60] -translate-x-1/2 animate-caption-rise rounded-full border border-[#34D399]/35 bg-[#0F1412]/94 px-4 py-2 text-xs font-medium text-[#ECFDF5] shadow-xl backdrop-blur-md"
+          className="fixed left-1/2 top-24 z-[60] max-w-[calc(100vw-2rem)] -translate-x-1/2 whitespace-nowrap animate-caption-rise rounded-full border border-[#34D399]/35 bg-[#0F1412]/94 px-4 py-2 text-center text-xs font-medium text-[#ECFDF5] shadow-xl backdrop-blur-md sm:top-20"
           role="status"
           aria-live="polite"
         >
@@ -1350,7 +1406,7 @@ export default function App() {
                     Sarvam AI APIs working as one
                   </p>
                   <p className="text-xs text-[var(--text-muted)]">
-                    Speech, 105B, Prism, Token Factory, Dictate & Doc AI
+                    Speech, 105B, Prism, Token Factory (optional), Dictate & Doc AI
                   </p>
                 </div>
               </div>
@@ -1409,10 +1465,13 @@ export default function App() {
           stats={stats}
           vaultItems={vaultItems}
           recentSessions={recentSessions}
-          onGoalsUpdated={async () => {
-            if (token) await refreshAccountData(token);
+          onGoalsUpdated={async (overrideToken) => {
+            const activeTok = overrideToken ?? tokenRef.current;
+            if (activeTok) await refreshAccountData(activeTok);
           }}
           onEnsureSession={ensureGuestSession}
+          onReDebateVaultItem={(payload) => void handlePlaceOrder(payload)}
+          isCallActive={isCallActive}
         />
 
         {/* Section 6: Features Showcase */}

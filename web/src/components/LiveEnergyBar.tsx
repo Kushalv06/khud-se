@@ -330,15 +330,14 @@ export function LiveEnergyBar({
   );
 }
 
+const CIRCLE_METER_PATH =
+  "M20 4A16 16 0 0 1 20 36A16 16 0 0 1 20 4Z";
+
 const BLOB_SHAPES = [
-  // Organic soft pebble 1
-  "M22 4.5C29.8 4.2 36.2 10.6 36.8 18.8C37.4 27 31.6 35.4 22.8 35.8C13.9 36.2 5.4 30.2 4.4 21.6C3.4 13 13.1 4.9 22 4.5Z",
-  // Organic droplet pebble 2
-  "M20.2 3.8C27.6 3.5 34.4 9.8 36 17.8C37.6 25.8 33.4 34.6 24.4 35.8C15.2 37 6.8 31.8 5 23.4C3.2 15 11.8 4.1 20.2 3.8Z",
-  // Organic soft pebble 3
-  "M21.4 4.2C29.4 4.8 36.8 11.4 36.4 20.2C36 28.8 29.6 35.8 20.4 36C11.4 36.2 4.2 29.2 4.2 20.4C4.2 11.6 12.6 3.5 21.4 4.2Z",
-  // Organic soft pebble 4
-  "M19.8 4.6C28.4 3.6 35.8 10.2 36.6 19.2C37.4 28.2 30.6 35.6 21.6 36C12.8 36.4 4.6 29.8 4.4 20.8C4.2 12 11.2 5.6 19.8 4.6Z",
+  CIRCLE_METER_PATH,
+  CIRCLE_METER_PATH,
+  CIRCLE_METER_PATH,
+  CIRCLE_METER_PATH,
 ] as const;
 
 const MOOD_BLOB_COLORS: Record<
@@ -431,14 +430,14 @@ export function LiquidBlobMeter({
             >
               {/* Soft curved meniscus crest */}
               <path
-                d="M0 1.5 Q10 -1.2 20 1.5 T40 1.5 L40 44 L0 44 Z"
+                d="M0 1.5 Q10 -0.2 20 1.5 T40 1.5 L40 44 L0 44 Z"
                 fill={`url(#${gradId})`}
                 opacity={isStarted ? 0.94 : 0}
               />
               {/* Delicate bright shimmer along the liquid crest */}
               {clamped >= 1 && clamped < 98 && (
                 <path
-                  d="M2 1.8 Q12 -0.6 22 1.8 T38 1.8"
+                  d="M2 1.6 Q10 0.1 20 1.6 T38 1.6"
                   fill="none"
                   stroke="rgba(255,255,255,0.55)"
                   strokeWidth="1.2"

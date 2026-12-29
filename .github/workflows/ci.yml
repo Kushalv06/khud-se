@@ -54,5 +54,7 @@ jobs:
       - run: node --check extension/popup.js
       - run: node --check extension/sync-token.js
       - run: node --check extension/pcm-processor.js
+      - run: node --check scripts/pack-extension.mjs
+      - run: test -s web/public/khudse-extension.zip || (echo "Missing or empty web/public/khudse-extension.zip" && exit 1)
       - run: node --test extension/tests/extractor.test.mjs
 

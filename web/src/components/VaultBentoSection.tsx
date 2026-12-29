@@ -48,8 +48,10 @@ interface VaultBentoSectionProps {
   stats: GoalStats;
   vaultItems: DebateSessionItem[];
   recentSessions: DebateSessionItem[];
-  onGoalsUpdated: () => Promise<void>;
+  onGoalsUpdated: (overrideToken?: string) => Promise<void>;
   onEnsureSession: () => Promise<string>;
+  onReDebateVaultItem?: (payload: { item: string; price: number }) => void;
+  isCallActive?: boolean;
 }
 
 const SCAN_STAGE_MESSAGES = [
@@ -106,6 +108,8 @@ export function VaultBentoSection({
   recentSessions,
   onGoalsUpdated,
   onEnsureSession,
+  onReDebateVaultItem,
+  isCallActive = false,
 }: VaultBentoSectionProps) {
   const { t } = useI18n();
 
@@ -332,7 +336,7 @@ export function VaultBentoSection({
       setGoalTarget("");
       setShowManualForm(false);
       setDictateTranscript(null);
-      await onGoalsUpdated();
+      await onGoalsUpdated(activeToken);
     } catch (err) {
       setGoalError(getErrorMessage(err));
     } finally {
@@ -791,9 +795,26 @@ export function VaultBentoSection({
                             ₹{entry.price.toLocaleString("en-IN")}
                           </p>
                         </div>
-                        <span className="shrink-0 rounded-full border border-[#10B981]/30 bg-[#E8F3EE] px-2.5 py-1 font-mono text-[10px] font-medium tabular-nums text-[#165B46] dark:bg-[#10B981]/12 dark:text-[#34D399]">
-                          {formatRemainingTime(entry.vaultUntil)}
-                        </span>
+                        <div className="flex shrink-0 flex-wrap items-center justify-end gap-1.5">
+                          <span className="rounded-full border border-[#10B981]/30 bg-[#E8F3EE] px-2.5 py-1 font-mono text-[10px] font-medium tabular-nums text-[#165B46] dark:bg-[#10B981]/12 dark:text-[#34D399]">
+                            {formatRemainingTime(entry.vaultUntil)}
+                          </span>
+                          {onReDebateVaultItem && (
+                            <button
+                              type="button"
+                              disabled={isCallActive}
+                              onClick={() =>
+                                onReDebateVaultItem({
+                                  item: entry.item,
+                                  price: entry.price,
+                                })
+                              }
+                              className="rounded-full bg-[#0F1412] px-2.5 py-1 text-[10.5px] font-semibold text-[#F3F6F4] transition-colors hover:bg-[#165B46] disabled:opacity-50 dark:bg-[#34D399] dark:text-[#090C0B] dark:hover:bg-[#6EE7B7]"
+                            >
+                              Talk Again
+                            </button>
+                          )}
+                        </div>
                       </div>
                     ))
                   )

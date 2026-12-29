@@ -314,8 +314,8 @@ function BargeInDemo() {
               isAi
                 ? "border-[#34D399]/35 bg-[#34D399]/12 text-[#A7F3D0]"
                 : isCut
-                  ? "border-[#FB7185]/40 bg-[#FB7185]/15 text-[#FECDD3]"
-                  : "border-[#38BDF8]/40 bg-[#38BDF8]/15 text-[#BAE6FD]"
+                  ? "border-white/20 bg-white/[0.08] text-white/85"
+                  : "border-[#34D399]/25 bg-[#34D399]/10 text-[#ECFDF5]"
             }`}
           >
             <span
@@ -323,8 +323,8 @@ function BargeInDemo() {
                 isAi
                   ? "bg-[#34D399] animate-pulse"
                   : isCut
-                    ? "bg-[#FB7185]"
-                    : "bg-[#38BDF8] animate-pulse"
+                    ? "bg-white/60"
+                    : "bg-[#6EE7B7] animate-pulse"
               }`}
             />
             <span>
@@ -351,7 +351,7 @@ function BargeInDemo() {
           <div className="-mt-2 mb-5">
             <VoiceOrbCanvas
               mode="call"
-              mood={isCut ? "URGENT" : isUser ? "SKEPTICAL" : "CALM"}
+              mood="CALM"
               aiLevel={isAi ? 0.52 : 0}
               micLevel={isUser ? 0.56 : 0}
               isAiSpeaking={isAi}
@@ -390,8 +390,8 @@ function BargeInDemo() {
                   isAi
                     ? "bg-[#34D399]"
                     : isCut
-                      ? "bg-[#FB7185]/70"
-                      : "bg-[#38BDF8]"
+                      ? "bg-white/35"
+                      : "bg-[#6EE7B7]"
                 }`}
               />
             ))}
@@ -405,7 +405,7 @@ function BargeInDemo() {
               ) : (
                 <span className="text-white/55">
                   “Wait, you already ordered biryani two nights...”{" "}
-                  <span className="font-sans text-[11px] uppercase tracking-wider text-[#FB7185]">
+                  <span className="font-sans text-[11px] uppercase tracking-wider text-white/60">
                     interrupted
                   </span>
                 </span>
@@ -419,7 +419,7 @@ function BargeInDemo() {
                   animate={{ opacity: 1, y: 0 }}
                   exit={{ opacity: 0 }}
                   transition={{ duration: 0.22, ease: EDITORIAL_EASE }}
-                  className="text-xs font-medium text-[#BAE6FD]"
+                  className="text-xs font-medium text-[#A7F3D0]"
                 >
                   You: “Wait, I am splitting this meal with two friends!”
                 </motion.p>

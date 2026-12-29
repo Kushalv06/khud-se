@@ -115,12 +115,20 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
       root.classList.add("theme-transitioning");
       cleanupTimerRef.current = window.setTimeout(finishCleanup, 900);
 
-      const transition = doc.startViewTransition(() => {
-        applyThemeToDom(next);
-        flushSync(() => {
-          setTheme(next);
+      let transition: ViewTransitionLike;
+      try {
+        transition = doc.startViewTransition(() => {
+          applyThemeToDom(next);
+          flushSync(() => {
+            setTheme(next);
+          });
         });
-      });
+      } catch {
+        applyThemeToDom(next);
+        setTheme(next);
+        finishCleanup();
+        return;
+      }
 
       transition.ready
         .then(() => {

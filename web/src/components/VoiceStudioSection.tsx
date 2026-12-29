@@ -3,6 +3,7 @@ import {
   ApiError,
   cloneVoice,
   deleteClonedVoice,
+  fetchMe,
   fetchVoiceCatalog,
   fetchVoiceScript,
   previewBulbulVoice,
@@ -318,6 +319,11 @@ export function VoiceStudioSection({
   const timerRef = useRef<number | null>(null);
   const autoStopRef = useRef<number | null>(null);
   const waveCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const isRecordingRef = useRef(false);
+  const handleStopRecordingRef = useRef<() => Promise<void>>(async () => {});
+  const userRef = useRef<UserProfile | null>(user);
+  isRecordingRef.current = isRecording;
+  userRef.current = user;
 
   const strictness = user?.strictnessLevel ?? 3;
   const activeSpeaker = user?.defaultSpeaker ?? null;
@@ -481,7 +487,8 @@ export function VoiceStudioSection({
   }
 
   async function handleStopRecording() {
-    if (!isRecording) return;
+    if (!isRecordingRef.current) return;
+    isRecordingRef.current = false;
     setIsRecording(false);
     const workletNode = workletNodeRef.current;
     const sampleRate = audioCtxRef.current?.sampleRate ?? 16000;
@@ -563,19 +570,23 @@ export function VoiceStudioSection({
       silentGainRef.current = silentGain;
 
       setIsInitializingMic(false);
+      isRecordingRef.current = true;
       setIsRecording(true);
       timerRef.current = window.setInterval(() => {
         setRecordingSeconds((s) => s + 1);
       }, 1000);
       autoStopRef.current = window.setTimeout(() => {
-        void handleStopRecording();
+        void handleStopRecordingRef.current();
       }, 12_500);
     } catch (err) {
+      isRecordingRef.current = false;
       setIsInitializingMic(false);
       await cleanupRecordingGraph();
       setVoiceError(`Could not access microphone: ${getErrorMessage(err)}`);
     }
   }
+
+  handleStopRecordingRef.current = handleStopRecording;
 
   async function handleCloneVoice() {
     if (!recordedBlob || !consentChecked) return;
@@ -586,9 +597,8 @@ export function VoiceStudioSection({
     try {
       const activeToken = token ?? (await onEnsureSession());
       const result = await cloneVoice(activeToken, recordedBlob, cloneLang);
-      if (user) {
-        onUserUpdate({ ...user, voiceId: result.voiceId });
-      }
+      const currentUser = userRef.current ?? (await fetchMe(activeToken)).user;
+      onUserUpdate({ ...currentUser, voiceId: result.voiceId });
       setVoiceNotice("Your cloned voice is ready for live calls.");
     } catch (err) {
       setVoiceError(getErrorMessage(err));

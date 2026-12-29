@@ -4,6 +4,7 @@ import {
   type LatencyPercentiles,
   type MetricsSummaryResponse,
 } from "../lib/api";
+import { VOICE_LANGUAGE_OPTIONS } from "../lib/languages";
 import { Reveal } from "./MotionPrimitives";
 import { ActivityIcon, RefreshIcon } from "./Icons";
 
@@ -21,6 +22,19 @@ function formatMs(val: number | null | undefined): string {
 function formatPct(val: number | null | undefined): string {
   if (typeof val !== "number" || !Number.isFinite(val)) return "N/A";
   return `${val.toFixed(1)}%`;
+}
+
+const LANGUAGE_LABEL_BY_CODE = new Map<string, string>(
+  VOICE_LANGUAGE_OPTIONS.map((opt) => [
+    opt.code,
+    opt.label.replace(/\s*\(India\)$/, ""),
+  ])
+);
+
+function formatLanguageChip(code: string): string {
+  const normalized = code === "or-IN" ? "od-IN" : code;
+  const label = LANGUAGE_LABEL_BY_CODE.get(normalized);
+  return label ? `${label} · ${code}` : code;
 }
 
 export function BenchmarksSection({
@@ -169,7 +183,7 @@ export function BenchmarksSection({
                   <span className="font-mono font-medium tabular-nums text-[var(--text-primary)]">
                     {metrics?.sampleSize ?? 0}
                   </span>{" "}
-                  metered turns (telemetry active from v1.5)
+                  recent turns (live MongoDB telemetry)
                 </p>
               </div>
               <span className="inline-flex items-center gap-1.5 rounded-full border border-[#10B981]/30 bg-[#E8F3EE] px-2.5 py-1 font-mono text-[10.5px] font-medium text-[#165B46] dark:bg-[#10B981]/12 dark:text-[#34D399]">
@@ -376,7 +390,7 @@ export function BenchmarksSection({
                       key={code}
                       className="rounded-full border border-[#10B981]/30 bg-[#E8F3EE] px-2.5 py-0.5 font-mono text-[11px] font-medium text-[#165B46] dark:bg-[#10B981]/12 dark:text-[#34D399]"
                     >
-                      {code}
+                      {formatLanguageChip(code)}
                     </span>
                   ))
                 ) : (

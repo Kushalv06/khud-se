@@ -39,6 +39,7 @@ async function createEmbedding(prefixedInput: string): Promise<number[] | null> 
         model: EMBEDDING_MODEL,
         input: [prefixedInput],
       }),
+      signal: AbortSignal.timeout(8000),
     });
 
     if (!response.ok) {

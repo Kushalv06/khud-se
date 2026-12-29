@@ -373,7 +373,7 @@ export function LiveCallOverlay({
                     }
                   : undefined
               }
-              className="max-h-[4.08em] w-full overflow-y-auto overscroll-contain no-scrollbar px-2 text-[20px] leading-[1.32] sm:text-[24px] lg:text-[28px] xl:text-[30px]"
+              className="max-h-[4.65em] w-full overflow-y-auto overscroll-contain no-scrollbar px-2 text-[20px] leading-[1.45] sm:text-[24px] lg:text-[28px] xl:text-[30px]"
             >
               <p className="mx-auto w-full max-w-2xl text-balance font-serif tracking-[-0.01em] text-[#FCFBF9] sm:max-w-3xl lg:max-w-5xl xl:max-w-6xl">
                 {latestAi ? (
@@ -537,7 +537,7 @@ export function LiveCallOverlay({
             title={micMuted ? "Unmute microphone" : "Mute microphone"}
             className={`flex h-12 w-12 items-center justify-center rounded-full shadow-lg transition-all hover:scale-105 disabled:opacity-40 ${
               micMuted
-                ? "border border-amber-400/40 bg-amber-500/20 text-amber-200 hover:bg-amber-500/30"
+                ? "border border-rose-400/45 bg-rose-500/20 text-rose-200 hover:bg-rose-500/30"
                 : "border border-white/10 bg-white/10 text-white/85 hover:bg-white/15"
             }`}
           >
@@ -583,7 +583,7 @@ export function LiveCallOverlay({
       {/* Roomy conversation transcript drawer (clears pinned meters + buttons) */}
       {showTranscript && (
         <div
-          className="fixed inset-x-4 bottom-[248px] z-50 mx-auto max-h-72 w-auto max-w-xl overflow-y-auto rounded-2xl border border-white/12 bg-[#111419]/95 p-6 shadow-2xl backdrop-blur-xl sm:inset-x-8 sm:bottom-[264px] md:max-w-3xl lg:max-w-4xl xl:max-w-5xl animate-caption-rise"
+          className="fixed inset-x-4 bottom-[calc(240px_+_env(safe-area-inset-bottom))] z-50 mx-auto max-h-[min(18rem,calc(100dvh_-_480px_-_env(safe-area-inset-bottom)))] w-auto max-w-xl overflow-y-auto rounded-2xl border border-white/12 bg-[#111419]/95 p-4 shadow-2xl backdrop-blur-xl sm:inset-x-8 sm:bottom-[264px] sm:max-h-[min(18rem,calc(100dvh_-_480px))] sm:p-6 md:max-w-3xl lg:max-w-4xl xl:max-w-5xl animate-caption-rise"
           role="region"
           aria-label="Full call transcript"
         >

@@ -348,6 +348,8 @@ function ExtCallApp({ isStandalone }: { isStandalone: boolean }) {
   const isAiGeneratingRef = useRef(false);
   const verdictRef = useRef<CallVerdictState | null>(null);
   const verdictTimerRef = useRef<number | null>(null);
+  const vaultSavedNotifiedRef = useRef(false);
+  const vaultSavePromiseRef = useRef<Promise<void> | null>(null);
   const blockedThroughTurnIdRef = useRef(0);
   const highestAiTurnIdRef = useRef(0);
 
@@ -379,12 +381,61 @@ function ExtCallApp({ isStandalone }: { isStandalone: boolean }) {
     }
   }, [isStandalone, originTabId]);
 
+  const notifyVaultSaved = useCallback(() => {
+    if (vaultSavedNotifiedRef.current) return;
+    vaultSavedNotifiedRef.current = true;
+    if (isStandalone) {
+      if (originTabId > 0) {
+        vaultSavePromiseRef.current = new Promise<void>((resolve) => {
+          let settled = false;
+          const finish = () => {
+            if (settled) return;
+            settled = true;
+            resolve();
+          };
+          const timer = window.setTimeout(finish, 350);
+          try {
+            getChrome()?.runtime?.sendMessage(
+              {
+                type: "STANDALONE_VERDICT",
+                tabId: originTabId,
+                outcome: "vaulted",
+              },
+              () => {
+                window.clearTimeout(timer);
+                finish();
+              }
+            );
+          } catch {
+            window.clearTimeout(timer);
+            finish();
+          }
+        });
+      }
+      return;
+    }
+    if (window.parent !== window) {
+      window.parent.postMessage({ type: "KHUDSE_VAULT_SAVED" }, "*");
+    }
+  }, [isStandalone, originTabId]);
+
   const notifyParentClose = useCallback(
     (outcome?: "unlocked" | "vaulted") => {
       if (endedRef.current) return;
       endedRef.current = true;
       clearVerdictTimer();
+      const vaultAlreadySent =
+        outcome === "vaulted" && vaultSavedNotifiedRef.current;
       if (isStandalone) {
+        if (vaultAlreadySent) {
+          const pendingSave = vaultSavePromiseRef.current;
+          if (pendingSave) {
+            void pendingSave.then(() => window.close());
+          } else {
+            window.close();
+          }
+          return;
+        }
         if (outcome && originTabId > 0) {
           let closed = false;
           const finishClose = () => {
@@ -411,7 +462,7 @@ function ExtCallApp({ isStandalone }: { isStandalone: boolean }) {
         return;
       }
       if (window.parent !== window) {
-        if (outcome) {
+        if (outcome && !vaultAlreadySent) {
           window.parent.postMessage({ type: "KHUDSE_VERDICT", outcome }, "*");
         } else {
           window.parent.postMessage({ type: "KHUDSE_EMBED_CLOSE" }, "*");
@@ -833,6 +884,8 @@ function ExtCallApp({ isStandalone }: { isStandalone: boolean }) {
             setVerdict(v);
             if (v.outcome === "unlocked") {
               notifyUnlockGranted();
+            } else if (v.outcome === "vaulted") {
+              notifyVaultSaved();
             }
             break;
           }
@@ -888,7 +941,7 @@ function ExtCallApp({ isStandalone }: { isStandalone: boolean }) {
         });
       };
     },
-    [item, price, releaseResources, notifyUnlockGranted]
+    [item, price, releaseResources, notifyUnlockGranted, notifyVaultSaved]
   );
 
   const startLiveCall = useCallback(
@@ -914,6 +967,8 @@ function ExtCallApp({ isStandalone }: { isStandalone: boolean }) {
       blockedThroughTurnIdRef.current = 0;
       highestAiTurnIdRef.current = 0;
       verdictRef.current = null;
+      vaultSavedNotifiedRef.current = false;
+      vaultSavePromiseRef.current = null;
       isAiGeneratingRef.current = false;
 
       setCallError(null);
@@ -941,7 +996,6 @@ function ExtCallApp({ isStandalone }: { isStandalone: boolean }) {
         return;
       }
 
-      const authPromise = requestCallAuth();
       let mediaStream: MediaStream;
       try {
         mediaStream = await navigator.mediaDevices.getUserMedia({
@@ -969,16 +1023,28 @@ function ExtCallApp({ isStandalone }: { isStandalone: boolean }) {
         setMicPromptNeeded(true);
         setCallStatus("idle");
         if (
-          errName !== "NotAllowedError" &&
-          errName !== "PermissionDeniedError" &&
-          errName !== "SecurityError"
+          errName === "NotAllowedError" ||
+          errName === "PermissionDeniedError" ||
+          errName === "SecurityError"
         ) {
+          setCallError(
+            "Microphone access is blocked. Allow microphone permission in Chrome's address bar or Site Settings, then tap below to retry."
+          );
+        } else {
           setCallError(getErrorMessage(err, "Microphone unavailable."));
         }
         return;
       }
 
-      const auth = await authPromise;
+      if (unmountedRef.current || mySeq !== callSeqRef.current) {
+        mediaStream.getTracks().forEach((track) => track.stop());
+        cleanupPreUnlocked();
+        startingRef.current = false;
+        return;
+      }
+
+      // Request call auth only after mic access succeeds so blocked mics never burn guest quota.
+      const auth = await requestCallAuth();
       if (unmountedRef.current || mySeq !== callSeqRef.current) {
         mediaStream.getTracks().forEach((track) => track.stop());
         cleanupPreUnlocked();

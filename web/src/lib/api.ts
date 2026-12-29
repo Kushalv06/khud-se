@@ -242,6 +242,24 @@ export function registerUser(payload: {
   });
 }
 
+export function upgradeGuestAccount(
+  token: string,
+  payload: {
+    name: string;
+    email: string;
+    password: string;
+  }
+): Promise<AuthResponse> {
+  return requestJson<AuthResponse>(
+    "/api/auth/upgrade",
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+    },
+    token
+  );
+}
+
 export function loginUser(payload: {
   email: string;
   password: string;
@@ -463,7 +481,7 @@ export async function scanReceipt(
     headers: {
       Authorization: `Bearer ${token}`,
       "Content-Type": file.type || "application/octet-stream",
-      "x-file-name": file.name,
+      "x-file-name": encodeURIComponent(file.name),
     },
     body: file,
   });

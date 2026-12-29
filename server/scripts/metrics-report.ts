@@ -3,11 +3,11 @@ import mongoose from "mongoose";
 import { computeMetricsSummary } from "../src/routes/metrics";
 
 function fmtMs(value: number | null): string {
-  return value === null ? "—" : `${value} ms`;
+  return value === null ? "-" : `${value} ms`;
 }
 
 function fmtPct(value: number | null): string {
-  return value === null ? "—" : `${value}%`;
+  return value === null ? "-" : `${value}%`;
 }
 
 async function main(): Promise<void> {
@@ -43,7 +43,7 @@ async function main(): Promise<void> {
       `| --- | ---: |`,
       `| Clean Turn Completion Rate | ${fmtPct(s.reliability.turnCompletionRatePct)} |`,
       `| Semantic Memory Recall Rate | ${fmtPct(s.reliability.memoryRecallRatePct)} |`,
-      `| Languages Observed | ${s.reliability.languagesObserved.length > 0 ? s.reliability.languagesObserved.join(", ") : "—"} |`,
+      `| Languages Observed | ${s.reliability.languagesObserved.length > 0 ? s.reliability.languagesObserved.join(", ") : "-"} |`,
       ``,
       `### Product Impact`,
       ``,
@@ -54,7 +54,7 @@ async function main(): Promise<void> {
       `| Unlocked Calls | ${s.product.unlockedCalls} |`,
       `| Pause Rate (vaulted / decided) | ${fmtPct(s.product.pauseRatePct)} |`,
       `| Total Saved in Cool-Off Vault | ₹${s.product.totalSavedInr.toLocaleString("en-IN")} |`,
-      `| Avg Turns per Call (all messages) | ${s.product.avgTurnsPerCall ?? "—"} |`,
+      `| Avg Turns per Call (all messages) | ${s.product.avgTurnsPerCall ?? "-"} |`,
       `| Receipts Scanned (Document AI) | ${s.product.receiptsScanned} |`,
     ];
     console.log(lines.join("\n"));

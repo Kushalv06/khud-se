@@ -139,7 +139,7 @@ export function Navbar({
     mass: 0.45,
   });
   const scrollSource = prefersReduced ? scrollY : smoothScrollY;
-  const maxWidth = useTransform(scrollSource, [0, 560], [1280, 1020]);
+  const maxWidth = useTransform(scrollSource, [0, 560], [1280, 1080]);
   const borderRadius = useTransform(scrollSource, [0, 560], [16, 27]);
   const padX = useTransform(scrollSource, [0, 560], [22, 16]);
 
@@ -423,7 +423,7 @@ export function Navbar({
                   }}
                   href={`#${link.id}`}
                   onClick={(e) => handleNavClick(e, link.id)}
-                  className={`relative whitespace-nowrap rounded-full px-3 py-1.5 transition-colors ${
+                  className={`relative whitespace-nowrap rounded-full px-2.5 py-1.5 transition-colors xl:px-3 ${
                     isActive
                       ? isDarkSurface
                         ? "text-white"

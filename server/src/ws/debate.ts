@@ -44,16 +44,22 @@ const DEFAULT_DEBATE_CHAT_MODEL = "sarvam-105b-conversations";
 const SARVAM_CHAT_V1_URL = "https://api.sarvam.ai/v1/chat/completions";
 const SARVAM_CHAT_V2_URL = "https://api.sarvam.ai/v2/chat/completions";
 
+const ALWAYS_REASONING_MODELS = new Set(["glm5.3"]);
+
 function resolveSarvamChatConfig(model: string): {
   model: string;
   url: string;
   disableReasoning: boolean;
+  isAlwaysReasoning: boolean;
 } {
   const isSarvamV1 = model.startsWith("sarvam-");
+  const isAlwaysReasoning = ALWAYS_REASONING_MODELS.has(model);
   return {
     model,
     url: isSarvamV1 ? SARVAM_CHAT_V1_URL : SARVAM_CHAT_V2_URL,
-    disableReasoning: model !== "sarvam-105b-conversations",
+    disableReasoning:
+      model !== "sarvam-105b-conversations" && !isAlwaysReasoning,
+    isAlwaysReasoning,
   };
 }
 
@@ -61,6 +67,7 @@ function getDebateChatConfig(): {
   model: string;
   url: string;
   disableReasoning: boolean;
+  isAlwaysReasoning: boolean;
 } {
   const raw = process.env.DEBATE_CHAT_MODEL?.trim();
   const model = raw && raw.length > 0 ? raw : DEFAULT_DEBATE_CHAT_MODEL;
@@ -71,6 +78,7 @@ function getMemorySummaryChatConfig(): {
   model: string;
   url: string;
   disableReasoning: boolean;
+  isAlwaysReasoning: boolean;
 } | null {
   const raw = process.env.MEMORY_SUMMARY_MODEL?.trim();
   if (!raw || raw.length === 0) {
@@ -126,7 +134,7 @@ async function generateMemorySummaryWithModel(
           },
         ],
         stream: false,
-        max_tokens: 180,
+        max_tokens: cfg.isAlwaysReasoning ? 800 : 180,
         ...(cfg.disableReasoning ? { reasoning_effort: null } : {}),
       }),
       signal: AbortSignal.timeout(10_000),
@@ -165,14 +173,30 @@ const VAULT_DURATION_MS = 24 * 60 * 60 * 1000;
 const MIN_LANG_SWITCH_CONFIDENCE = 0.65;
 const DECIDED_TO_SKIP_THRESHOLD = 0.9;
 const MIN_TURNS_FOR_UNLOCK = 3;
-const TURN_1_MAX_CONVICTION = 45;
-const TURN_2_MAX_CONVICTION = 60;
-const MAX_CONVICTION_CEILING = 92;
-const VAGUE_EXCUSE_SOFT_CAP = 50;
-const TURN_1_MAX_DIMENSION = 62;
-const TURN_2_MAX_DIMENSION = 82;
+const MAX_CONVICTION_DELTA = 30;
 const PRISM_WAIT_MS = 2500;
+
+function computeCumulativeDelta(rawScore: number): number {
+  const clamped = Math.max(0, Math.min(100, rawScore));
+  if (clamped < 25) {
+    return 0;
+  }
+  if (clamped < 42) {
+    return Math.round(5 + ((clamped - 25) / 16) * 3);
+  }
+  if (clamped < 65) {
+    return Math.round(12 + ((clamped - 42) / 22) * 8);
+  }
+  return Math.min(
+    MAX_CONVICTION_DELTA,
+    Math.round(24 + ((clamped - 65) / 35) * 6)
+  );
+}
 const STT_KEEPALIVE_INTERVAL_MS = 25_000;
+const MAX_STT_RECONNECT_ATTEMPTS = 2;
+const STT_STABLE_OPEN_MS = 5_000;
+const MAX_TTS_RECONNECT_ATTEMPTS = 2;
+const LLM_FETCH_TIMEOUT_MS = 12_000;
 const FIRST_CLAUSE_MIN_CHARS = 35;
 const MAX_GLOBAL_ACTIVE_CALLS = 15;
 const GUEST_MAX_CALLS = 30;
@@ -205,6 +229,32 @@ const INDIC_PUNCT_AND_DIGITS_REGEX =
 const INDIC_WORD_REGEX = /[\u0900-\u0D7F]+/g;
 const LATIN_WORD_REGEX = /[A-Za-z]{2,}/g;
 
+function escapeRegex(raw: string): string {
+  return raw.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function detectIndicScriptLanguage(
+  text: string,
+  sttLang: SupportedTtsLang | null,
+  previousLang: SupportedTtsLang
+): SupportedTtsLang | null {
+  if (/[\u0B80-\u0BFF]/.test(text)) return "ta-IN";
+  if (/[\u0C00-\u0C7F]/.test(text)) return "te-IN";
+  if (/[\u0C80-\u0CFF]/.test(text)) return "kn-IN";
+  if (/[\u0D00-\u0D7F]/.test(text)) return "ml-IN";
+  if (/[\u0B00-\u0B7F]/.test(text)) return "od-IN";
+  if (/[\u0A80-\u0AFF]/.test(text)) return "gu-IN";
+  if (/[\u0A00-\u0A7F]/.test(text)) return "pa-IN";
+  if (/[\u09F0\u09F1]/.test(text)) return "as-IN";
+  if (/[\u0980-\u09FF]/.test(text)) {
+    return sttLang === "as-IN" || previousLang === "as-IN" ? "as-IN" : "bn-IN";
+  }
+  if (/[\u0900-\u097F]/.test(text)) {
+    return sttLang === "mr-IN" || previousLang === "mr-IN" ? "mr-IN" : "hi-IN";
+  }
+  return null;
+}
+
 function detectReplyLanguageAndStyle(
   text: string,
   sttLang: SupportedTtsLang | null,
@@ -215,15 +265,41 @@ function detectReplyLanguageAndStyle(
   const indicWords = withoutIndicPunct.match(INDIC_WORD_REGEX)?.length ?? 0;
   const latinWords = withoutIndicPunct.match(LATIN_WORD_REGEX)?.length ?? 0;
 
-  // Pure English (zero Indic letters, at least 1 English word, or STT clearly says en-IN)
-  if (
-    (indicWords === 0 && latinWords >= 1) ||
-    (indicWords === 0 && sttLang === "en-IN" && (confidence === undefined || confidence >= 0.5))
-  ) {
+  // When an Indic call is active, do not flip to en-IN on 1-2 word English fillers
+  // (e.g. "Okay", "Yes", "Skip it"); require a real English phrase or high-conf phrase.
+  if (indicWords === 0 && latinWords >= 1) {
+    if (previousLang !== "en-IN") {
+      const explicitEnglishSwitch =
+        latinWords >= 3 ||
+        (latinWords >= 2 &&
+          sttLang === "en-IN" &&
+          typeof confidence === "number" &&
+          confidence >= 0.85);
+      if (!explicitEnglishSwitch) {
+        return {
+          lang: previousLang,
+          style: "mixed",
+          switched: false,
+        };
+      }
+    }
     return {
       lang: "en-IN",
       style: "english",
       switched: previousLang !== "en-IN",
+    };
+  }
+
+  if (
+    indicWords === 0 &&
+    sttLang === "en-IN" &&
+    previousLang === "en-IN" &&
+    (confidence === undefined || confidence >= 0.5)
+  ) {
+    return {
+      lang: "en-IN",
+      style: "english",
+      switched: false,
     };
   }
 
@@ -234,8 +310,14 @@ function detectReplyLanguageAndStyle(
     (confidence === undefined || confidence >= MIN_LANG_SWITCH_CONFIDENCE)
       ? sttLang
       : null;
+  const scriptLang = detectIndicScriptLanguage(
+    withoutIndicPunct,
+    sttLang,
+    previousLang
+  );
   const indicLang: SupportedTtsLang =
     trustedSttLang ??
+    scriptLang ??
     (previousLang !== "en-IN" ? previousLang : sttLang ?? "hi-IN");
 
   if (indicWords > 0 && latinWords >= 1) {
@@ -264,8 +346,12 @@ function detectReplyLanguageAndStyle(
 
 function buildTurnLanguageCue(
   lang: SupportedTtsLang,
-  style: ReplyStyle
+  style: ReplyStyle,
+  voiceMode: "clone" | "bulbul"
 ): string {
+  if (voiceMode === "bulbul" && lang === "as-IN") {
+    return "[Bulbul voice does not support Assamese TTS yet. Reply ONLY in warm casual everyday English so the voice plays clearly.]";
+  }
   const langLabel = LANGUAGE_LABELS[lang];
   if (style === "english" || lang === "en-IN") {
     return "[Reply ONLY in casual everyday English. Zero Hindi or regional script.]";
@@ -363,7 +449,7 @@ interface StoredMemorySession {
 const startCallSchema = z.object({
   type: z.literal("start_call"),
   item: z.string().trim().min(1).max(160),
-  price: z.number().finite().min(0).max(10_000_000),
+  price: z.number().finite().min(0).max(5_000_000),
   languageCode: z.string().trim().min(2).max(10).optional(),
   voiceMode: z.enum(["clone", "bulbul"]),
   bulbulSpeaker: z.string().nullable().optional(),
@@ -597,7 +683,7 @@ function describeStrictness(level: number): string {
     return "Tone: supportive and chill, honest without pushing hard. Mostly [CALM].";
   }
   if (level === 3) {
-    return "Tone: close-friend real talk. Casual, warm, slightly teasing when it fits. Use [CALM] or [SKEPTICAL].";
+    return "Tone: close-friend real talk. Casual, warm, slightly teasing when it fits. Use [CALM] or [SKEPTICAL], and switch to [URGENT] when they repeat a weak excuse or push a late-night impulse.";
   }
   if (level === 4) {
     return "Tone: direct and blunt, no sugarcoating, like a sibling calling out an excuse. Lean [SKEPTICAL] or [URGENT].";
@@ -610,6 +696,7 @@ interface PromptContext {
   isGuest: boolean;
   item: string;
   price: number;
+  voiceMode: "clone" | "bulbul";
   lang: SupportedTtsLang;
   replyStyle: ReplyStyle;
   langJustSwitched: boolean;
@@ -626,6 +713,10 @@ interface PromptContext {
   vaultReason: "decided_to_skip" | "manual_vault" | "max_turns" | null;
   recalledMemories: RecalledMemory[];
   recentSpendSummary: string;
+  priorVaultedInfo: {
+    price: number;
+    hoursLeft: number;
+  } | null;
 }
 
 function buildSystemPrompt(ctx: PromptContext): string {
@@ -689,6 +780,14 @@ function buildSystemPrompt(ctx: PromptContext): string {
     parts.push(
       `INTERNAL STATE: User chose to SKIP & SAVE ₹${Math.round(ctx.price).toLocaleString("en-IN")}. Celebrate warmly in 1 to 2 short casual sentences with [CALM].`
     );
+  } else if (ctx.verdict === "vaulted" && ctx.vaultReason === "manual_vault") {
+    parts.push(
+      `INTERNAL STATE: User tapped Save to place this ₹${Math.round(ctx.price).toLocaleString("en-IN")} item in their 24h Cool-Off Vault. Affirm warmly in 1 to 2 short casual sentences with [CALM] that it is saved for 24 hours so they can revisit it later with a clear head.`
+    );
+  } else if (ctx.verdict === "vaulted") {
+    parts.push(
+      `INTERNAL STATE: This ₹${Math.round(ctx.price).toLocaleString("en-IN")} item is ALREADY saved in their 24h Cool-Off Vault. Affirm warmly in 1 to 2 short casual sentences with [CALM] and never claim it is still paused for unlocking.`
+    );
   } else if (ctx.verdict === "unlocked" && !ctx.unlockAnnounced) {
     parts.push(
       `INTERNAL STATE: Purchase is NOW UNLOCKED (awareness ${currentScore}/${ctx.threshold}). Warmly acknowledge their clear reasoning in 1 to 2 short sentences with [CALM], let them know the purchase is unlocked whenever they want to go ahead, and mention they can hang up or keep chatting if they want.`
@@ -699,7 +798,14 @@ function buildSystemPrompt(ctx: PromptContext): string {
     );
   } else if (ctx.turnNumber > 0) {
     parts.push(
-      `INTERNAL STATE: Purchase is STILL PAUSED (awareness ${currentScore}/${ctx.threshold}). Do NOT say it's unlocked yet. React directly to what they just said with a fresh angle, probing their real need, timing, or whether it's truly worth it right now.`
+      `INTERNAL STATE: Purchase is STILL PAUSED (awareness ${currentScore}/${ctx.threshold}). Do NOT say it's unlocked yet, and do not say "go ahead and buy" or "it is your wish" yet. React directly to what they just said with a fresh angle, probing their real need, timing, or whether it's truly worth it right now.`
+    );
+  }
+
+  if (ctx.priorVaultedInfo) {
+    const hrs = Math.max(1, ctx.priorVaultedInfo.hoursLeft);
+    parts.push(
+      `RE-DEBATE CONTEXT: This exact item is ALREADY sitting in their 24h Cool-Off Vault (₹${Math.round(ctx.priorVaultedInfo.price).toLocaleString("en-IN")}, about ${hrs}h left). Gently acknowledge they paused it earlier and came back for another look; check what changed without scolding.`
     );
   }
 
@@ -732,7 +838,9 @@ function buildSystemPrompt(ctx: PromptContext): string {
     "Keep replies natural and crisp: 1 to 2 short spoken sentences (roughly 15 to 35 words). Plain speech only, no lists, markdown, emojis, em dashes, or en dashes.",
     "Ask at most one quick question per turn. Never use em dashes or en dashes; use commas or periods instead.",
     "Put exactly ONE tag at the very start: [CALM], [SKEPTICAL], or [URGENT]. Never put tags anywhere else.",
-    ctx.lang === "en-IN" || ctx.replyStyle === "english"
+    ctx.voiceMode === "bulbul" && ctx.lang === "as-IN"
+      ? "Bulbul v4 Flash cannot synthesize Assamese speech yet, so reply strictly in warm casual everyday Indian English. Zero Assamese or regional script. You can briefly acknowledge you understood them in English."
+      : ctx.lang === "en-IN" || ctx.replyStyle === "english"
       ? `Reply strictly in casual everyday Indian English (${ctx.lang}). Zero Hindi, Kannada, or regional script.${
           ctx.langJustSwitched
             ? " The user just switched back to English, so switch immediately right now."
@@ -957,6 +1065,10 @@ async function handleConnection(
 
   let sttWs: WebSocket | null = null;
   let sttCloseTimer: ReturnType<typeof setTimeout> | null = null;
+  let sttReconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  let sttReconnectAttempts = 0;
+  let sttOpenedAt = 0;
+  let sttSawHealthyEvent = false;
   let keepAliveTimer: ReturnType<typeof setInterval> | null = null;
   let maxDurationTimer: ReturnType<typeof setTimeout> | null = null;
   let lastAudioSentAt = Date.now();
@@ -965,6 +1077,9 @@ async function handleConnection(
   let ttsWs: WebSocket | null = null;
   let pendingTtsQueue: TtsOutboundMessage[] = [];
   let ttsReceivedTextForTurn = false;
+  let ttsReconnectAttempts = 0;
+  let ttsErrorNotifiedForTurn = false;
+  let assameseNoticeSent = false;
 
   let turnCounter = 0;
   let userTurnCount = 0;
@@ -980,7 +1095,6 @@ async function handleConnection(
   let pendingTurnSpeechEndAt: number | null = null;
   let lastTurnSttMs: number | null = null;
   let lastTurnPrismMs: number | null = null;
-  let lastBargeInCutMs: number | null = null;
   let turnMetricId: Types.ObjectId | null = null;
   let turnMetricRecorded = false;
   let turnMetricTurnNumber = 0;
@@ -989,6 +1103,7 @@ async function handleConnection(
   let turnFirstTokenAt: number | null = null;
   let turnFirstTtsTextAt: number | null = null;
   let turnFirstAudioAt: number | null = null;
+  let turnBargeInCutMs: number | null = null;
   let turnMemoryRecalled = false;
   const metricIdByUserTurn = new Map<number, Types.ObjectId>();
 
@@ -1012,8 +1127,8 @@ async function handleConnection(
       !isOpener && turnSpeechEndAt !== null && turnFirstAudioAt !== null
         ? Math.max(0, turnFirstAudioAt - turnSpeechEndAt)
         : null;
-    const bargeInCutMs = lastBargeInCutMs;
-    lastBargeInCutMs = null;
+    const bargeInCutMs = turnBargeInCutMs;
+    turnBargeInCutMs = null;
 
     void TurnMetric.create({
       _id: turnMetricId,
@@ -1034,12 +1149,20 @@ async function handleConnection(
   }
 
   let sessionId: Types.ObjectId | null = null;
+  let mergingPriorSession = false;
+  let priorVaultedSession: {
+    _id: Types.ObjectId;
+    goalId: Types.ObjectId | null;
+    price: number;
+    vaultUntil: Date | null;
+  } | null = null;
   let activeGoalId: Types.ObjectId | null = null;
   let activeGoalName: string | null = null;
   let activeGoalTarget = 0;
   let activeGoalSaved = 0;
   let activeGoalRemaining = 0;
   let latestPrism: PrismEvaluation | null = null;
+  let latestStartedTurnNumber = 0;
   let lastPrismTurnNumber = 0;
   let highWaterScore = 0;
   let highWaterBreakdown = {
@@ -1219,8 +1342,9 @@ async function handleConnection(
     });
 
     lastMemoryTurnNumber = turnNumber;
+    const hadMemories = recalledMemories.length > 0;
+    recalledMemories = matches;
     if (matches.length > 0) {
-      recalledMemories = matches;
       if (turnNumber === turnMetricTurnNumber) {
         turnMemoryRecalled = true;
       }
@@ -1234,6 +1358,95 @@ async function handleConnection(
         type: "memory_recall",
         matches,
       });
+    } else if (hadMemories) {
+      sendJsonToBrowser(clientWs, {
+        type: "memory_recall",
+        matches: [],
+      });
+    }
+  }
+
+  async function releasePriorVaultOnUnlock(
+    ownerId: Types.ObjectId,
+    convictionScore: number,
+    excuseCategory: string
+  ): Promise<boolean> {
+    const prior = priorVaultedSession;
+    if (!prior) {
+      return false;
+    }
+    priorVaultedSession = null;
+    const tempSessionId = sessionId;
+    mergingPriorSession = true;
+    try {
+      const released = await DebateSession.findOneAndUpdate(
+        {
+          _id: prior._id,
+          userId: ownerId,
+          verdict: "vaulted",
+        },
+        {
+          $set: {
+            price,
+            strictnessLevel,
+            languageCode: currentLang,
+            voiceMode,
+            turns: sessionTurns,
+            convictionScore,
+            excuseCategory,
+            verdict: "unlocked",
+            vaultUntil: null,
+          },
+        },
+        { new: false }
+      ).lean();
+
+      if (!released) {
+        return false;
+      }
+
+      sessionId = prior._id;
+      if (tempSessionId && !tempSessionId.equals(prior._id)) {
+        void TurnMetric.updateMany(
+          { sessionId: tempSessionId },
+          { $set: { sessionId: prior._id } }
+        ).catch(() => {});
+        void DebateSession.deleteOne({
+          _id: tempSessionId,
+          userId: ownerId,
+          verdict: { $in: ["in_progress", "abandoned"] },
+        }).catch(() => {});
+      }
+
+      if (released.goalId && released.price > 0) {
+        try {
+          await Goal.updateOne(
+            { _id: released.goalId, userId: ownerId },
+            [
+              {
+                $set: {
+                  savedAmount: {
+                    $max: [0, { $subtract: ["$savedAmount", released.price] }],
+                  },
+                },
+              },
+            ]
+          );
+          if (activeGoalId && activeGoalId.equals(released.goalId)) {
+            activeGoalSaved = Math.max(0, activeGoalSaved - released.price);
+            activeGoalRemaining = Math.max(0, activeGoalTarget - activeGoalSaved);
+          }
+        } catch (goalErr) {
+          console.error("Failed to subtract released vault price from goal:", goalErr);
+        }
+      }
+
+      return true;
+    } catch (err) {
+      console.error("Failed to release prior vaulted session on unlock:", err);
+      return false;
+    } finally {
+      mergingPriorSession = false;
     }
   }
 
@@ -1250,6 +1463,124 @@ async function handleConnection(
     verdict = "vaulted";
     vaultReason = reason;
     const vaultUntil = new Date(Date.now() + VAULT_DURATION_MS);
+    const ownerId = new Types.ObjectId(ownerUserId);
+
+    // If re-debating an already active vaulted item, atomically refresh the prior
+    // vaulted record (+24h, new score/turns/summary) and only adjust Goal.savedAmount
+    // by any price delta instead of leaving duplicate vaulted rows or double-counting.
+    const prior = priorVaultedSession;
+    if (prior) {
+      priorVaultedSession = null;
+      const tempSessionId = sessionId;
+      let refreshed: { goalId: Types.ObjectId | null; price: number } | null = null;
+      mergingPriorSession = true;
+      try {
+        refreshed = await DebateSession.findOneAndUpdate(
+          {
+            _id: prior._id,
+            userId: ownerId,
+            verdict: "vaulted",
+          },
+          {
+            $set: {
+              price,
+              strictnessLevel,
+              languageCode: currentLang,
+              voiceMode,
+              turns: sessionTurns,
+              convictionScore,
+              excuseCategory,
+              vaultUntil,
+            },
+          },
+          { new: false }
+        ).lean();
+      } catch (err) {
+        mergingPriorSession = false;
+        console.error("Failed to refresh prior vaulted session:", err);
+        sendJsonToBrowser(clientWs, {
+          type: "verdict",
+          outcome: "vaulted",
+          convictionScore,
+          threshold: unlockThreshold,
+          savedAmount: 0,
+          vaultUntil: vaultUntil.toISOString(),
+          reason,
+        });
+        return;
+      }
+
+      if (refreshed) {
+        sessionId = prior._id;
+        mergingPriorSession = false;
+        if (tempSessionId && !tempSessionId.equals(prior._id)) {
+          void TurnMetric.updateMany(
+            { sessionId: tempSessionId },
+            { $set: { sessionId: prior._id } }
+          ).catch(() => {});
+          void DebateSession.deleteOne({
+            _id: tempSessionId,
+            userId: ownerId,
+            verdict: { $in: ["in_progress", "abandoned"] },
+          }).catch(() => {});
+        }
+
+        let reportedSavedAmount = 0;
+        try {
+          if (!refreshed.goalId && activeGoalId && price > 0) {
+            const attached = await DebateSession.updateOne(
+              { _id: prior._id, userId: ownerId, goalId: null },
+              { $set: { goalId: activeGoalId } }
+            );
+            if (attached.modifiedCount === 1) {
+              await Goal.updateOne(
+                { _id: activeGoalId, userId: ownerId },
+                { $inc: { savedAmount: price } }
+              );
+              activeGoalSaved += price;
+              activeGoalRemaining = Math.max(0, activeGoalTarget - activeGoalSaved);
+              reportedSavedAmount = price;
+            }
+          } else {
+            const priceDelta = price - refreshed.price;
+            if (refreshed.goalId && priceDelta !== 0) {
+              await Goal.updateOne(
+                { _id: refreshed.goalId, userId: ownerId },
+                [
+                  {
+                    $set: {
+                      savedAmount: {
+                        $max: [0, { $add: ["$savedAmount", priceDelta] }],
+                      },
+                    },
+                  },
+                ]
+              );
+              if (activeGoalId && activeGoalId.equals(refreshed.goalId)) {
+                activeGoalSaved = Math.max(0, activeGoalSaved + priceDelta);
+                activeGoalRemaining = Math.max(0, activeGoalTarget - activeGoalSaved);
+              }
+              reportedSavedAmount = Math.max(0, priceDelta);
+            }
+          }
+        } catch (goalErr) {
+          console.error("Failed to adjust goal savedAmount on vault refresh:", goalErr);
+        }
+
+        sendJsonToBrowser(clientWs, {
+          type: "verdict",
+          outcome: "vaulted",
+          convictionScore,
+          threshold: unlockThreshold,
+          savedAmount: reportedSavedAmount,
+          vaultUntil: vaultUntil.toISOString(),
+          reason,
+        });
+        saveSessionMemoryEmbedding("vaulted", excuseCategory);
+        return;
+      }
+      mergingPriorSession = false;
+    }
 
     sendJsonToBrowser(clientWs, {
       type: "verdict",
@@ -1265,9 +1596,10 @@ async function handleConnection(
 
     if (activeGoalId && price > 0) {
       try {
-        await Goal.findByIdAndUpdate(activeGoalId, {
-          $inc: { savedAmount: price },
-        });
+        await Goal.updateOne(
+          { _id: activeGoalId, userId: ownerId },
+          { $inc: { savedAmount: price } }
+        );
         activeGoalSaved += price;
         activeGoalRemaining = Math.max(0, activeGoalTarget - activeGoalSaved);
       } catch (err) {
@@ -1315,17 +1647,17 @@ async function handleConnection(
     });
     lastTurnPrismMs = Math.max(0, Date.now() - prismStartAt);
 
-    if (tornDown || turnNumber < lastPrismTurnNumber) {
+    if (
+      tornDown ||
+      turnNumber < lastPrismTurnNumber ||
+      turnNumber < latestStartedTurnNumber
+    ) {
       return;
     }
 
-    // Graceful fallback if Prism returns null transiently: keep the bar alive
-    // with a tiny visual nudge (soft-capped at 42, never unlocks) without
-    // artificially moving the 4 topic circles.
+    // Graceful fallback if Prism returns null transiently: keep running score
+    // and topic circles unchanged (delta = 0, never unlocks).
     if (!evaluation) {
-      const fallbackScore =
-        highWaterScore < 42 ? Math.min(42, highWaterScore + 4) : highWaterScore;
-      highWaterScore = fallbackScore;
       lastPrismTurnNumber = turnNumber;
       sendJsonToBrowser(clientWs, {
         type: "prism_update",
@@ -1343,78 +1675,42 @@ async function handleConnection(
 
     const leaningToSkip =
       evaluation.decidedToSkipProbability >= DECIDED_TO_SKIP_THRESHOLD;
-    const turnScoreCap =
-      turnNumber <= 1
-        ? TURN_1_MAX_CONVICTION
-        : turnNumber === 2
-          ? TURN_2_MAX_CONVICTION
-          : MAX_CONVICTION_CEILING;
-
     const rawScore = evaluation.convictionScore;
-    let nextScore: number;
+    const delta = computeCumulativeDelta(rawScore);
+    const cumulativeScore = Math.max(
+      0,
+      Math.min(100, highWaterScore + delta)
+    );
+    highWaterScore = cumulativeScore;
 
-    if (rawScore >= unlockThreshold) {
-      // Strong / genuine reason: big confident jump (up to 45 on T1, 60 on T2, unlocks T3+)
-      const minStrongStep =
-        turnNumber <= 2 ? 22 : Math.max(15, unlockThreshold - highWaterScore);
-      nextScore = Math.min(
-        turnScoreCap,
-        Math.max(rawScore, highWaterScore + minStrongStep)
-      );
-    } else if (rawScore >= 42) {
-      // Moderate reason: steady noticeable progress, capped below unlock until Prism >= 65
-      const moderateCap = Math.min(turnScoreCap, unlockThreshold - 3);
-      const minModStep = 8;
-      nextScore = Math.min(
-        moderateCap,
-        Math.max(rawScore, highWaterScore + minModStep)
-      );
-    } else {
-      // Weak / vague excuse: small visible nudge so bar stays alive, soft-capped at 50 (never unlocks)
-      const nudge =
-        highWaterScore < 35
-          ? Math.max(3, Math.round(rawScore / 10))
-          : highWaterScore < VAGUE_EXCUSE_SOFT_CAP
-            ? 2
-            : 0;
-      nextScore = Math.min(
-        VAGUE_EXCUSE_SOFT_CAP,
-        Math.max(rawScore, highWaterScore + nudge)
-      );
+    // Keep the 4 breakdown circles aligned with cumulative bar progress:
+    // zero delta leaves circles unchanged; positive turns cap each circle at
+    // highWaterScore + 18 so early turns never look maxed out while the bar is low.
+    if (delta > 0) {
+      const dimCap = Math.min(100, highWaterScore + 18);
+      highWaterBreakdown = {
+        realWorldNeed: Math.max(
+          highWaterBreakdown.realWorldNeed,
+          Math.min(dimCap, Math.round(evaluation.breakdown.realWorldNeed))
+        ),
+        clearReasoning: Math.max(
+          highWaterBreakdown.clearReasoning,
+          Math.min(dimCap, Math.round(evaluation.breakdown.clearReasoning))
+        ),
+        consciousChoice: Math.max(
+          highWaterBreakdown.consciousChoice,
+          Math.min(dimCap, Math.round(evaluation.breakdown.consciousChoice))
+        ),
+        goalAndBudgetFit: Math.max(
+          highWaterBreakdown.goalAndBudgetFit,
+          Math.min(dimCap, Math.round(evaluation.breakdown.goalAndBudgetFit))
+        ),
+      };
     }
-
-    const monotonicScore = Math.max(highWaterScore, nextScore);
-    highWaterScore = monotonicScore;
-
-    const dimCap =
-      turnNumber <= 1
-        ? TURN_1_MAX_DIMENSION
-        : turnNumber === 2
-          ? TURN_2_MAX_DIMENSION
-          : 100;
-
-    highWaterBreakdown = {
-      realWorldNeed: Math.max(
-        highWaterBreakdown.realWorldNeed,
-        Math.min(dimCap, Math.round(evaluation.breakdown.realWorldNeed))
-      ),
-      clearReasoning: Math.max(
-        highWaterBreakdown.clearReasoning,
-        Math.min(dimCap, Math.round(evaluation.breakdown.clearReasoning))
-      ),
-      consciousChoice: Math.max(
-        highWaterBreakdown.consciousChoice,
-        Math.min(dimCap, Math.round(evaluation.breakdown.consciousChoice))
-      ),
-      goalAndBudgetFit: Math.max(
-        highWaterBreakdown.goalAndBudgetFit,
-        Math.min(dimCap, Math.round(evaluation.breakdown.goalAndBudgetFit))
-      ),
-    };
 
     const pacedEvaluation: PrismEvaluation = {
       ...evaluation,
-      convictionScore: monotonicScore,
+      convictionScore: cumulativeScore,
       breakdown: { ...highWaterBreakdown },
     };
 
@@ -1432,7 +1728,11 @@ async function handleConnection(
       leaningToSkip,
     });
 
-    if (verdict !== "in_progress") {
+    if (
+      verdict !== "in_progress" ||
+      tornDown ||
+      turnNumber < latestStartedTurnNumber
+    ) {
       return;
     }
 
@@ -1449,6 +1749,7 @@ async function handleConnection(
 
     if (
       turnNumber >= MIN_TURNS_FOR_UNLOCK &&
+      userTurnCount >= MIN_TURNS_FOR_UNLOCK &&
       pacedEvaluation.convictionScore >= unlockThreshold
     ) {
       verdict = "unlocked";
@@ -1460,13 +1761,20 @@ async function handleConnection(
         savedAmount: 0,
         reason: "mindful_unlock",
       });
+      const releasedPrior = await releasePriorVaultOnUnlock(
+        new Types.ObjectId(ownerUserId),
+        pacedEvaluation.convictionScore,
+        pacedEvaluation.excuseType
+      );
       saveSessionMemoryEmbedding("unlocked", pacedEvaluation.excuseType);
-      await persistSessionUpdate({
-        verdict: "unlocked",
-        convictionScore: pacedEvaluation.convictionScore,
-        excuseCategory: pacedEvaluation.excuseType,
-        vaultUntil: null,
-      });
+      if (!releasedPrior) {
+        await persistSessionUpdate({
+          verdict: "unlocked",
+          convictionScore: pacedEvaluation.convictionScore,
+          excuseCategory: pacedEvaluation.excuseType,
+          vaultUntil: null,
+        });
+      }
       return;
     }
 
@@ -1496,11 +1804,22 @@ async function handleConnection(
         turnFirstTtsTextAt = Date.now();
       }
       ttsWs.send(JSON.stringify(payload));
-    } else {
+    } else if (ttsWs && ttsWs.readyState === WebSocket.CONNECTING) {
       pendingTtsQueue.push(payload);
-      if (!ttsWs) {
-        openTtsSocket();
-      }
+    } else if (ttsReconnectAttempts < MAX_TTS_RECONNECT_ATTEMPTS) {
+      pendingTtsQueue.push(payload);
+      ttsReconnectAttempts += 1;
+      openTtsSocket();
+    } else if (!ttsErrorNotifiedForTurn) {
+      ttsErrorNotifiedForTurn = true;
+      waitingForTtsFinal = false;
+      ttsReceivedTextForTurn = false;
+      recordTurnMetric(false);
+      sendJsonToBrowser(clientWs, {
+        type: "error",
+        message: "Voice playback connection dropped. Try restarting the call.",
+      });
+      maybeFinalizeActiveTurn();
     }
   }
 
@@ -1563,6 +1882,7 @@ async function handleConnection(
       }
 
       const initialLang = resolveVoiceLanguage(currentLang, voiceMode);
+      ttsReconnectAttempts = 0;
       configuredTtsKey = `${initialLang}:${currentMood}:${selectedBulbulSpeaker ?? "auto"}`;
       socket.send(
         JSON.stringify(
@@ -1611,7 +1931,6 @@ async function handleConnection(
         }
         if (turnFirstAudioAt === null) {
           turnFirstAudioAt = Date.now();
-          recordTurnMetric(true);
         }
         sendJsonToBrowser(clientWs, {
           type: "ai_audio",
@@ -1622,6 +1941,7 @@ async function handleConnection(
       } else if (msg.type === "event" && msg.data?.event_type === "final") {
         if (!llmStreamingForTurn) {
           if (activeTurnId !== null) {
+            recordTurnMetric(true);
             sendJsonToBrowser(clientWs, {
               type: "ai_audio_done",
               turnId: activeTurnId,
@@ -1659,10 +1979,13 @@ async function handleConnection(
       if (socket === ttsWs) {
         ttsWs = null;
         configuredTtsKey = null;
-        if (!llmStreamingForTurn) {
-          waitingForTtsFinal = false;
-          ttsReceivedTextForTurn = false;
+        const droppedMidTurn = waitingForTtsFinal || ttsReceivedTextForTurn;
+        waitingForTtsFinal = false;
+        ttsReceivedTextForTurn = false;
+        if (droppedMidTurn && activeTurnId !== null && !tornDown) {
+          recordTurnMetric(false);
         }
+        maybeFinalizeActiveTurn();
       }
     });
   }
@@ -1679,11 +2002,16 @@ async function handleConnection(
     }
   }
 
-  function handleBargeIn(): void {
+  function handleBargeIn(fromVad = false): void {
+    const bargeInStartAt = fromVad ? Date.now() : null;
     lastSpeechEndAt = null;
     if (!isAssistantActive() && activeTurnId === null) {
       return;
     }
+
+    const hadFirstAudio = turnFirstAudioAt !== null;
+    const interruptedMetricId = turnMetricId;
+    const wasAlreadyRecorded = turnMetricRecorded;
 
     const spokenPrefix = normalizeTranscriptText(currentTurnText);
     if (spokenPrefix.length > 0) {
@@ -1713,6 +2041,21 @@ async function handleConnection(
     } else {
       pendingTtsQueue = [];
     }
+
+    // Measure synchronous abort + interrupt dispatch + TTS recycle time and attach
+    // directly to the interrupted turn BEFORE creating its TurnMetric (no insert/update race).
+    const cutMs =
+      bargeInStartAt !== null ? Math.max(0, Date.now() - bargeInStartAt) : null;
+    if (interruptedMetricId && !wasAlreadyRecorded && hadFirstAudio) {
+      if (cutMs !== null) {
+        turnBargeInCutMs = cutMs;
+      }
+      recordTurnMetric(true);
+    } else if (interruptedMetricId && wasAlreadyRecorded && cutMs !== null) {
+      void TurnMetric.findByIdAndUpdate(interruptedMetricId, {
+        $set: { bargeInCutMs: cutMs },
+      }).catch(() => {});
+    }
   }
 
   async function runAssistantTurn(isOpeningTurn: boolean): Promise<void> {
@@ -1739,6 +2082,8 @@ async function handleConnection(
     turnMetricId = new Types.ObjectId();
     turnMetricRecorded = false;
     turnMetricTurnNumber = isOpeningTurn ? 0 : userTurnCount;
+    ttsReconnectAttempts = 0;
+    ttsErrorNotifiedForTurn = false;
     if (isOpeningTurn) {
       lastSpeechEndAt = null;
       pendingTurnSpeechEndAt = null;
@@ -1752,6 +2097,7 @@ async function handleConnection(
     turnFirstTokenAt = null;
     turnFirstTtsTextAt = null;
     turnFirstAudioAt = null;
+    turnBargeInCutMs = null;
     turnMemoryRecalled = false;
 
     const turnLang = currentLang;
@@ -1760,6 +2106,14 @@ async function handleConnection(
         ? "english"
         : "indic"
       : currentReplyStyle;
+    if (voiceMode === "bulbul" && turnLang === "as-IN" && !assameseNoticeSent) {
+      assameseNoticeSent = true;
+      sendJsonToBrowser(clientWs, {
+        type: "error",
+        message:
+          "Bulbul v4 Flash does not support Assamese speech yet, so replies switch to English. Clone your voice for native Assamese speech.",
+      });
+    }
     if (!ttsWs) {
       openTtsSocket();
     }
@@ -1780,10 +2134,25 @@ async function handleConnection(
       idx === conversationHistory.length - 1 && m.role === "user"
         ? {
             role: "user",
-            content: `${m.content}\n${buildTurnLanguageCue(turnLang, turnReplyStyle)}`,
+            content: `${m.content}\n${buildTurnLanguageCue(turnLang, turnReplyStyle, voiceMode)}`,
           }
         : m
     );
+
+    const priorVaultedInfo = priorVaultedSession
+      ? {
+          price: priorVaultedSession.price,
+          hoursLeft: priorVaultedSession.vaultUntil
+            ? Math.max(
+                1,
+                Math.ceil(
+                  (priorVaultedSession.vaultUntil.getTime() - Date.now()) /
+                    (1000 * 60 * 60)
+                )
+              )
+            : 24,
+        }
+      : null;
 
     const messages: ChatMessage[] = [
       {
@@ -1793,6 +2162,7 @@ async function handleConnection(
           isGuest: isGuestUser,
           item,
           price,
+          voiceMode,
           lang: turnLang,
           replyStyle: turnReplyStyle,
           langJustSwitched,
@@ -1809,6 +2179,7 @@ async function handleConnection(
           vaultReason,
           recalledMemories,
           recentSpendSummary,
+          priorVaultedInfo,
         }),
       },
       ...requestHistory,
@@ -1830,7 +2201,10 @@ async function handleConnection(
       const withoutTags = rawChunk.replace(ANY_MOOD_TAG_REGEX, "");
       let textChunk = stripEmDashes(withoutTags);
       if (fullReply.endsWith(" ") && /^\s*\u2014/.test(withoutTags)) {
-        textChunk = textChunk.replace(/^,\s*/, " ");
+        textChunk = textChunk.replace(/^,\s*/, "");
+      }
+      if (fullReply.endsWith(" ") && textChunk.startsWith(" ")) {
+        textChunk = textChunk.trimStart();
       }
       if (textChunk.length === 0) {
         return;
@@ -1902,13 +2276,20 @@ async function handleConnection(
           model: chatCfg.model,
           messages,
           stream: true,
-          max_tokens: recalledMemories.length > 0 ? 260 : 240,
+          max_tokens: chatCfg.isAlwaysReasoning
+            ? 1024
+            : recalledMemories.length > 0
+              ? 260
+              : 240,
           temperature: chatTemp,
           frequency_penalty: freqPenalty,
           presence_penalty: presPenalty,
           ...(chatCfg.disableReasoning ? { reasoning_effort: null } : {}),
         }),
-        signal: abortController.signal,
+        signal: AbortSignal.any([
+          abortController.signal,
+          AbortSignal.timeout(LLM_FETCH_TIMEOUT_MS),
+        ]),
       });
 
       if (!response.ok || !response.body) {
@@ -2017,6 +2398,7 @@ async function handleConnection(
         sendTtsPayload({ type: "flush" });
       } else {
         waitingForTtsFinal = false;
+        recordTurnMetric(false);
       }
 
       const cleanedReply = normalizeTranscriptText(fullReply);
@@ -2088,6 +2470,8 @@ async function handleConnection(
         closeSocketQuietly(socket, 1000, "Replaced");
         return;
       }
+      sttOpenedAt = Date.now();
+      sttSawHealthyEvent = false;
       lastAudioSentAt = Date.now();
       if (keepAliveTimer !== null) {
         clearInterval(keepAliveTimer);
@@ -2138,11 +2522,11 @@ async function handleConnection(
           if (!sessionInitDone) {
             break;
           }
+          sttSawHealthyEvent = true;
+          sttReconnectAttempts = 0;
           lastSpeechEndAt = null;
           if (isAssistantActive() || activeTurnId !== null) {
-            const bargeInStartAt = Date.now();
-            handleBargeIn();
-            lastBargeInCutMs = Math.max(0, Date.now() - bargeInStartAt);
+            handleBargeIn(true);
           }
           sendJsonToBrowser(clientWs, { type: "vad", state: "start" });
           break;
@@ -2158,6 +2542,8 @@ async function handleConnection(
           if (!sessionInitDone) {
             break;
           }
+          sttSawHealthyEvent = true;
+          sttReconnectAttempts = 0;
           const partialText = normalizeTranscriptText(evt.text);
           if (
             partialText.length > 0 &&
@@ -2220,13 +2606,18 @@ async function handleConnection(
           });
 
           pushHistory({ role: "user", content: cleaned });
-          recordSessionTurn("user", cleaned, evt.language ?? currentLang);
+          recordSessionTurn(
+            "user",
+            cleaned,
+            normalizeLanguageCode(evt.language) ?? currentLang
+          );
 
           let currentTurnNum = userTurnCount;
           let prismPromise: Promise<void> | null = null;
           if (verdict === "in_progress") {
             userTurnCount += 1;
             currentTurnNum = userTurnCount;
+            latestStartedTurnNumber = currentTurnNum;
             prismPromise = runPrismForTurn(currentTurnNum, cleaned);
           }
           if (pastMemories.length > 0) {
@@ -2296,6 +2687,45 @@ async function handleConnection(
       }
       if (socket === sttWs) {
         sttWs = null;
+        if (keepAliveTimer !== null) {
+          clearInterval(keepAliveTimer);
+          keepAliveTimer = null;
+        }
+        const canReconnect =
+          !tornDown &&
+          callStarted &&
+          sessionInitDone &&
+          (verdict === "in_progress" || verdict === "unlocked");
+        if (canReconnect) {
+          if (sttSawHealthyEvent || (sttOpenedAt > 0 && Date.now() - sttOpenedAt >= STT_STABLE_OPEN_MS)) {
+            sttReconnectAttempts = 0;
+          }
+          if (sttReconnectAttempts < MAX_STT_RECONNECT_ATTEMPTS) {
+            const delayMs = sttReconnectAttempts === 0 ? 500 : 1000;
+            sttReconnectAttempts += 1;
+            console.warn(
+              `[STT] Upstream closed mid-call; reconnecting (${sttReconnectAttempts}/${MAX_STT_RECONNECT_ATTEMPTS}) in ${delayMs}ms`
+            );
+            if (sttReconnectTimer !== null) {
+              clearTimeout(sttReconnectTimer);
+            }
+            sttReconnectTimer = setTimeout(() => {
+              sttReconnectTimer = null;
+              if (!tornDown && !sttWs) {
+                openSttSocket();
+              }
+            }, delayMs);
+          } else {
+            sendJsonToBrowser(clientWs, {
+              type: "error",
+              message: "Listening connection dropped. Please restart the call.",
+            });
+            teardown();
+            if (clientWs.readyState === WebSocket.OPEN) {
+              clientWs.close(1011, "STT connection lost");
+            }
+          }
+        }
       }
     });
   }
@@ -2321,6 +2751,11 @@ async function handleConnection(
     if (keepAliveTimer !== null) {
       clearInterval(keepAliveTimer);
       keepAliveTimer = null;
+    }
+
+    if (sttReconnectTimer !== null) {
+      clearTimeout(sttReconnectTimer);
+      sttReconnectTimer = null;
     }
 
     if (maxDurationTimer !== null) {
@@ -2355,7 +2790,7 @@ async function handleConnection(
       closeSocketQuietly(socket, 1000, "Client closed");
     }
 
-    if (sessionId) {
+    if (sessionId && !mergingPriorSession) {
       if (verdict === "in_progress") {
         verdict = "abandoned";
         void persistSessionUpdate({ verdict: "abandoned" });
@@ -2485,7 +2920,21 @@ async function handleConnection(
           openTtsSocket();
 
           const sevenDaysAgo = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000);
-          const [primaryGoal, memoryDocs, recentSpends] = await Promise.all([
+          const now = new Date();
+          const spendMatchFilter = {
+            userId: ownerId,
+            $or: [
+              { spendDate: { $gte: sevenDaysAgo } },
+              { spendDate: { $exists: false }, createdAt: { $gte: sevenDaysAgo } },
+            ],
+          };
+          const [
+            primaryGoal,
+            memoryDocs,
+            recentSpends,
+            spendAggregate,
+            existingVaulted,
+          ] = await Promise.all([
             Goal.findOne({ userId: ownerId, isActive: true })
               .select("name targetAmount savedAmount")
               .lean(),
@@ -2500,22 +2949,49 @@ async function handleConnection(
                 "item price verdict excuseCategory memorySummary createdAt +embedding"
               )
               .lean(),
-            SpendLog.find({
-              userId: ownerId,
-              $or: [
-                { spendDate: { $gte: sevenDaysAgo } },
-                { spendDate: { $exists: false }, createdAt: { $gte: sevenDaysAgo } },
-              ],
-            })
+            SpendLog.find(spendMatchFilter)
               .sort({ spendDate: -1, createdAt: -1 })
               .limit(20)
               .select("merchant amount category spendDate")
               .lean(),
+            SpendLog.aggregate<{ total: number; count: number }>([
+              { $match: spendMatchFilter },
+              {
+                $group: {
+                  _id: null,
+                  total: { $sum: "$amount" },
+                  count: { $sum: 1 },
+                },
+              },
+            ]),
+            DebateSession.findOne({
+              userId: ownerId,
+              verdict: "vaulted",
+              vaultUntil: { $gt: now },
+              item: {
+                $regex: new RegExp(`^\\s*${escapeRegex(item.trim())}\\s*$`, "i"),
+              },
+            })
+              .sort({ createdAt: -1 })
+              .select("goalId price vaultUntil")
+              .lean(),
           ]);
 
-          let spendSum = 0;
-          for (const entry of recentSpends) {
-            spendSum += entry.amount;
+          if (existingVaulted) {
+            priorVaultedSession = {
+              _id: existingVaulted._id,
+              goalId: existingVaulted.goalId ?? null,
+              price: existingVaulted.price,
+              vaultUntil: existingVaulted.vaultUntil ?? null,
+            };
+          }
+
+          let spendCount = spendAggregate[0]?.count ?? recentSpends.length;
+          let spendSum = spendAggregate[0]?.total ?? 0;
+          if (spendAggregate.length === 0) {
+            for (const entry of recentSpends) {
+              spendSum += entry.amount;
+            }
           }
           recentSpendTotal = Math.round(spendSum);
           if (recentSpendTotal > 0) {
@@ -2523,7 +2999,7 @@ async function handleConnection(
               .slice(0, 3)
               .map((entry) => `₹${Math.round(entry.amount)} ${entry.merchant}`)
               .join(", ");
-            recentSpendSummary = `₹${recentSpendTotal.toLocaleString("en-IN")} across ${recentSpends.length} logged bill${recentSpends.length === 1 ? "" : "s"}/UPI receipt${recentSpends.length === 1 ? "" : "s"} in the last 7 days${topSamples ? ` (recent: ${topSamples})` : ""}`;
+            recentSpendSummary = `₹${recentSpendTotal.toLocaleString("en-IN")} across ${spendCount} logged bill${spendCount === 1 ? "" : "s"}/UPI receipt${spendCount === 1 ? "" : "s"} in the last 7 days${topSamples ? ` (recent: ${topSamples})` : ""}`;
           }
 
           let activeGoal = primaryGoal;

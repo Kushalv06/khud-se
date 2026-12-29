@@ -126,7 +126,7 @@ function renderStatus(status) {
       )
     );
   } else if (stale) {
-    impactText.textContent = "Could not sync — tap refresh";
+    impactText.textContent = "Could not sync. Tap refresh.";
   } else {
     impactText.textContent = "Ready for your first pause";
   }
@@ -146,7 +146,7 @@ function fetchAndRenderStatus() {
       if (reqId !== statusReqSeq) return;
       setRefreshing(false);
       if (chrome.runtime.lastError || !status) {
-        impactText.textContent = "Could not sync — tap refresh";
+        impactText.textContent = "Could not sync. Tap refresh.";
         return;
       }
       renderStatus(status);
@@ -154,7 +154,7 @@ function fetchAndRenderStatus() {
   } catch {
     if (reqId === statusReqSeq) {
       setRefreshing(false);
-      impactText.textContent = "Could not sync — tap refresh";
+      impactText.textContent = "Could not sync. Tap refresh.";
     }
   }
 }
